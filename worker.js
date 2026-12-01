@@ -50,18 +50,27 @@ async function marginaliaSearch(qq, url) {
   const M = "https://old-search.marginalia.nu";
   const qe = encodeURIComponent(qq);
   const h = { "User-Agent": MARGINALIA_UA, "Accept": "text/html", "Accept-Language": "en-US,en;q=0.9" };
-  const r1 = await fetch(M + "/search?query=" + qe, { headers: h });
+  let r1;
+  try {
+    r1 = await fetch(M + "/search?query=" + qe, { headers: h });
+  } catch (e) { console.log("MARG step1 fetch threw: " + (e && e.message)); return null; }
+  console.log("MARG step1 status: " + r1.status);
   if (!r1.ok) return null;
   const w = await r1.text();
   if (!w.includes("sst=") && w.includes("search-result")) return renderMarginaliaResults(w, qq, url);
   const m = w.match(/sst=(S-[\w-]+)/);
   if (!m) return null;
   await new Promise((res) => setTimeout(res, 2200));
-  const r2 = await fetch(M + "/search?query=" + qe + "&sst=" + m[1], {
-    headers: { ...h, "Referer": M + "/search?query=" + qe },
-  });
+  let r2;
+  try {
+    r2 = await fetch(M + "/search?query=" + qe + "&sst=" + m[1], {
+      headers: { ...h, "Referer": M + "/search?query=" + qe },
+    });
+  } catch (e) { console.log("MARG step2 fetch threw: " + (e && e.message)); return null; }
+  console.log("MARG step2 status: " + r2.status);
   if (!r2.ok) return null;
   const html = await r2.text();
+  console.log("MARG step2 has-results: " + html.includes("search-result") + " len: " + html.length);
   if (!html.includes("search-result")) return null;
   return renderMarginaliaResults(html, qq, url);
 }
