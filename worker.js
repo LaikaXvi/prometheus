@@ -96,13 +96,13 @@ function renderWebResults(items, qq, url, source) {
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>${escHtml(qq)} - Prometheus Search</title>`
     + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
-    + chromeCss()
+    + chromeCss() + heroCss()
     + `.wrap{max-width:720px;margin:0 auto}`
     + `.r{display:flex;gap:12px;margin-bottom:20px}.n{color:#2f7a3f;font-weight:700}`
     + `a.t{color:#7dd3a8;font-size:16px;font-weight:600;text-decoration:none}a.t:hover{text-decoration:underline}`
     + `.u{color:#4ade80;font-size:12px;margin:2px 0;word-break:break-all}.d{font-size:13px;line-height:1.5;color:#a9cfa9}`
     + `.src{margin-top:28px;font-size:12px;color:#2f7a3f}</style></head>`
-    + `<body><div class="wrap">${homeBar(selfBase, qq)}`
+    + `<body><div class="wrap">${heroHtml(selfBase, qq, true)}`
     + cards
     + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div>`
     + `</div></body></html>`;
@@ -278,6 +278,35 @@ function chromeCss() {
     + `.phead input{flex:1;padding:10px 14px;border-radius:10px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:15px;background:#0e160e}`
     + `.phead button{padding:10px 20px;border-radius:10px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:14px}`;
 }
+// Omnibox: one box takes both. No spaces + (scheme or dotted host) = URL.
+function looksLikeUrl(q) {
+  const t = (q || "").trim();
+  if (!t || /\s/.test(t)) return false;
+  if (/^(https?:\/\/)/i.test(t)) return true;
+  return /^([\w-]+(\.[\w-]+)+)(:\d+)?(\/\S*)?$/.test(t);
+}
+function asUrl(q) {
+  const t = q.trim();
+  return /^(https?:\/\/)/i.test(t) ? t : "https://" + t;
+}
+// Shared hero: identical on home and results pages. One box, server decides.
+function heroCss() {
+  return `.hero{margin:0 auto;text-align:center;padding:32px 0;max-width:640px}`
+    + `.hero h1{color:#4ade80;font-size:40px;margin:0 0 6px;letter-spacing:2px}`
+    + `.hero.compact h1{font-size:26px}`
+    + `.hero.compact{padding:8px 0 20px}`
+    + `.hero p.sub{color:#6a9a6a;font-size:14px;margin:0 0 22px}`
+    + `.hero form{display:flex;gap:8px}`
+    + `.hero input{flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px}`
+    + `.hero button{padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px}`
+    + `.hint{font-size:12px;color:#2f7a3f}.hint code{background:#1a2b1a;padding:2px 6px;border-radius:4px}`;
+}
+function heroHtml(selfBase, qq, compact) {
+  return `<div class="hero${compact ? " compact" : ""}"><h1>PROMETHEUS</h1>`
+    + `<p class="sub">Search and browse inside the proxy. Nothing leaves except the upstream fetch.</p>`
+    + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(qq || "")}" placeholder="Search, or paste a URL to open it" autocomplete="off"><button type="submit">Go</button></form>`
+    + `<p class="hint">Tip: <code>?q=peppino</code> searches &middot; <code>?url=https://&hellip;</code> opens a page</p></div>`;
+}
 function homeBar(selfBase, queryValue) {
   let home = selfBase;
   try { home = new URL(selfBase).origin + "/"; } catch (e) {}
@@ -329,6 +358,10 @@ export default {
 
     const qq = url.searchParams.get("q");
     if (qq) {
+      if (looksLikeUrl(qq)) {
+        const selfBase0 = url.origin + url.pathname;
+        return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(asUrl(qq)), 302);
+      }
       try {
         const hit = await caches.default.match(new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq)));
         if (hit) return hit;
@@ -395,22 +428,11 @@ export default {
         + `<meta name="viewport" content="width=device-width,initial-scale=1">`
         + `<title>Prometheus</title>`
         + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;min-height:100vh;display:flex;flex-direction:column}`
-        + chromeCss()
+        + chromeCss() + heroCss()
         + `.wrap{max-width:640px;margin:0 auto;width:100%;padding:24px;box-sizing:border-box;flex:1;display:flex;flex-direction:column}`
-        + `.hero{margin:auto 0;text-align:center;padding:32px 0}`
-        + `.hero h1{color:#4ade80;font-size:40px;margin:0 0 6px;letter-spacing:2px}`
-        + `.hero p.sub{color:#6a9a6a;font-size:14px;margin:0 0 28px}`
-        + `.hero form{display:flex;gap:8px;margin-bottom:14px}`
-        + `.hero input{flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px}`
-        + `.hero button{padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px}`
-        + `.hint{font-size:12px;color:#2f7a3f}.hint code{background:#1a2b1a;padding:2px 6px;border-radius:4px}`
+        + `.herowrap{margin:auto 0}`
         + `.alive{font-size:12px;color:#2f7a3f;text-align:center;padding:12px}</style></head>`
-        + `<body><div class="wrap">${homeBar(selfHome, "")}`
-        + `<div class="hero"><h1>PROMETHEUS</h1>`
-        + `<p class="sub">Search and browse inside the proxy. Nothing leaves except the upstream fetch.</p>`
-        + `<form action="${escHtml(selfHome)}" method="get"><input name="q" placeholder="Search the web" autocomplete="off"><button type="submit">Go</button></form>`
-        + `<form action="${escHtml(selfHome)}" method="get"><input name="url" placeholder="Or paste a full URL to open it here" autocomplete="off"><button type="submit">Open</button></form>`
-        + `<p class="hint">Tip: <code>?q=peppino</code> searches &middot; <code>?url=https://&hellip;</code> opens a page</p></div>`
+        + `<body><div class="wrap"><div class="herowrap">${heroHtml(selfHome, "", false)}</div>`
         + `<div class="alive">Prometheus proxy alive.</div>`
         + `</div></body></html>`;
       return new Response(home, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
