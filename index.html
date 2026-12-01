@@ -16,14 +16,7 @@
     padding: 16px 18px 6px; max-width: 860px; margin: 0 auto; width: 100%;
     box-sizing: border-box;
   }
-  #home {
-    display: inline-flex; align-items: center; justify-content: center;
-    width: 46px; height: 46px; flex: none;
-    border-radius: 12px; border: 1px solid #1f5c2e;
-    background: #0e160e; color: #4ade80; font-size: 22px;
-    text-decoration: none; cursor: pointer;
-  }
-  #brand { color: #4ade80; font-weight: 800; letter-spacing: 2px; font-size: 18px; white-space: nowrap; }
+  #brand { color: #4ade80; font-weight: 800; letter-spacing: 2px; font-size: 18px; white-space: nowrap; text-decoration: none; cursor: pointer; }
   #box {
     flex: 1; padding: 13px 16px; font-size: 15px;
     border: 1px solid #1f5c2e; border-radius: 12px;
@@ -50,8 +43,7 @@
 </head>
 <body>
   <div id="bar">
-    <a id="home" href="#" title="Prometheus home">&#8962;</a>
-    <span id="brand">PROMETHEUS</span>
+    <a id="brand" href="#" title="Prometheus home">PROMETHEUS</a>
     <input id="box" type="text" placeholder="Search, or paste a URL to open it" autocomplete="off" spellcheck="false">
     <button id="go">Go</button>
   </div>
@@ -96,7 +88,7 @@
       frame.src = b + '/';
     }
     document.getElementById('go').addEventListener('click', submit);
-    document.getElementById('home').addEventListener('click', goHome);
+    document.getElementById('brand').addEventListener('click', goHome);
     box.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
     (function init() {
       var b = base();
