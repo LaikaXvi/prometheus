@@ -106,6 +106,141 @@ function renderMarginaliaResults(html, qq, url) {
   } catch (e) {}
   return res;
 }
+// Full YouTube watch rendering inside the proxy: YouTube's own JS can't run
+// here (absolute-URL resources bypass us, reCAPTCHA v3 is domain-locked, and
+// innertube starves datacenter IPs). So we parse the server-rendered data out
+// of the watch HTML and render our own complete watch page: working player,
+// title, author, views, description, and Up Next.
+function extractJsonVar(html, name) {
+  const key = name + " = ";
+  const i = html.indexOf(key);
+  if (i < 0) return null;
+  let j = html.indexOf("{", i);
+  if (j < 0) return null;
+  let depth = 0, k = j, instr = false, esc = false;
+  while (k < html.length) {
+    const c = html[k];
+    if (instr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') instr = false;
+    } else {
+      if (c === '"') instr = true;
+      else if (c === "{") depth++;
+      else if (c === "}") { depth--; if (depth === 0) return html.slice(j, k + 1); }
+    }
+    k++;
+  }
+  return null;
+}
+function youTubeVideoId(target) {
+  const h = target.hostname.toLowerCase();
+  if (h === "youtu.be") {
+    const id = target.pathname.split("/")[1] || "";
+    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  }
+  if (h === "youtube.com" || h === "www.youtube.com" || h === "m.youtube.com") {
+    const p = target.pathname;
+    if ((p === "/watch" || p === "/watch/") && target.searchParams.has("v")) {
+      const id = target.searchParams.get("v") || "";
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    for (const prefix of ["/shorts/", "/embed/", "/live/", "/v/"]) {
+      if (p.startsWith(prefix)) {
+        const id = p.slice(prefix.length).split("/")[0].split("?")[0];
+        return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+      }
+    }
+  }
+  return null;
+}
+async function youTubeWatchPage(target, url, vid) {
+  let watchHtml = "";
+  try {
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), 15000);
+    const r = await fetch(target.toString(), {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      signal: ctrl.signal,
+    });
+    clearTimeout(to);
+    if (r.ok) watchHtml = await r.text();
+  } catch (e) {}
+  let title = "YouTube video " + vid, author = "", views = "", desc = "";
+  const related = [];
+  if (watchHtml) {
+    try {
+      const pr = extractJsonVar(watchHtml, "ytInitialPlayerResponse");
+      if (pr) {
+        const vd = (JSON.parse(pr).videoDetails) || {};
+        if (vd.title) title = String(vd.title).slice(0, 150);
+        if (vd.author) author = String(vd.author).slice(0, 100);
+        if (vd.viewCount) views = String(vd.viewCount);
+        if (vd.shortDescription) desc = String(vd.shortDescription).slice(0, 2000);
+      }
+    } catch (e) {}
+    try {
+      const seen = new Set([vid]);
+      const re = /"compactVideoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/g;
+      let m;
+      while ((m = re.exec(watchHtml)) && related.length < 10) {
+        if (seen.has(m[1])) continue;
+        seen.add(m[1]);
+        const slice = watchHtml.slice(m.index, m.index + 1200);
+        let t = "";
+        const ts = slice.match(/"simpleText":"((?:[^"\\]|\\.)*)"/)
+          || slice.match(/"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/);
+        if (ts) { try { t = JSON.parse('"' + ts[1] + '"'); } catch (e) { t = ts[1]; } }
+        related.push({ id: m[1], title: (t || m[1]).slice(0, 100) });
+      }
+    } catch (e) {}
+  }
+  if (!watchHtml) {
+    try {
+      const r = await fetch("https://www.youtube.com/oembed?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + vid) + "&format=json", {
+        headers: { "User-Agent": "Mozilla/5.0 PrometheusProxy/1.0" },
+      });
+      if (r.ok) {
+        const j = await r.json();
+        if (j && j.title) title = String(j.title).slice(0, 150);
+        if (j && j.author_name) author = String(j.author_name).slice(0, 100);
+      }
+    } catch (e) {}
+  }
+  const selfBase = url.origin + url.pathname;
+  const upNext = related.map((r) =>
+    `<a class="up" href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + r.id))}">`
+    + `<img loading="lazy" src="${escHtml("https://i.ytimg.com/vi/" + r.id + "/mqdefault.jpg")}">`
+    + `<span>${escHtml(r.title)}</span></a>`).join("");
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>${escHtml(title)} - Prometheus</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
+    + `.wrap{max-width:1060px;margin:0 auto}.main{display:grid;grid-template-columns:1fr;gap:24px}`
+    + `@media(min-width:900px){.main{grid-template-columns:1fr 320px}}`
+    + `h1{color:#e6f5e6;font-size:18px;margin:0 0 4px}.by{color:#4ade80;font-size:13px;margin-bottom:6px}`
+    + `.views{color:#6a9a6a;font-size:12px;margin-bottom:12px}`
+    + `.player{position:relative;padding-top:56.25%;border-radius:12px;overflow:hidden;border:1px solid #1f5c2e;background:#000;margin-bottom:14px}`
+    + `.player iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}`
+    + `.desc{background:#0e160e;border:1px solid #1f5c2e;border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.6;white-space:pre-wrap;color:#a9cfa9}`
+    + `.up{display:flex;gap:10px;margin-bottom:12px;text-decoration:none;color:#c9e6c9}`
+    + `.up img{width:150px;border-radius:8px}.up span{font-size:13px;line-height:1.4}`
+    + `.up:hover span{text-decoration:underline}h2{color:#4ade80;font-size:15px;margin:0 0 12px}`
+    + `.row{margin-top:16px}</style></head>`
+    + `<body><div class="wrap"><div class="main"><div>`
+    + `<div class="player"><iframe src="https://www.youtube-nocookie.com/embed/${vid}" allowfullscreen allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"></iframe></div>`
+    + `<h1>${escHtml(title)}</h1>`
+    + (author ? `<div class="by">${escHtml(author)}</div>` : "")
+    + (views ? `<div class="views">${escHtml(Number(views).toLocaleString("en-US"))} views</div>` : "")
+    + (desc ? `<div class="desc">${escHtml(desc)}</div>` : "")
+    + `</div><div><h2>Up next</h2>${upNext || "<p>Related videos unavailable.</p>"}`
+    + `<div class="row"><a style="color:#4ade80" href="${escHtml(target.toString())}" target="_blank" rel="noopener">Open on YouTube</a></div>`
+    + `</div></div></div></body></html>`;
+  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+}
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
@@ -277,6 +412,12 @@ export default {
     if (!hostAllowed(target.hostname)) {
       return new Response("Host not allowlisted: " + target.hostname, { status: 403 });
     }
+
+    // Full in-proxy watch page (title, player, description, Up Next).
+    // YouTube's own scripts can't run here (domain-locked captcha, absolute
+    // resources, starved APIs), so we render from its server-side data.
+    const ytVid = youTubeVideoId(target);
+    if (ytVid) return youTubeWatchPage(target, url, ytVid);
 
 
     const headers = new Headers();
