@@ -295,23 +295,19 @@ function heroCss() {
     + `.hero h1{color:#4ade80;font-size:40px;margin:0 0 6px;letter-spacing:2px}`
     + `.hero.compact h1{font-size:26px}`
     + `.hero.compact{padding:8px 0 20px}`
-    + `.hero p.sub{color:#6a9a6a;font-size:14px;margin:0 0 22px}`
     + `.hero form{display:flex;gap:8px}`
     + `.hero input{flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px}`
-    + `.hero button{padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px}`
-    + `.hint{font-size:12px;color:#2f7a3f}.hint code{background:#1a2b1a;padding:2px 6px;border-radius:4px}`;
+    + `.hero button{padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px}`;
 }
 function heroHtml(selfBase, qq, compact) {
   return `<div class="hero${compact ? " compact" : ""}"><h1>PROMETHEUS</h1>`
-    + `<p class="sub">Search and browse inside the proxy. Nothing leaves except the upstream fetch.</p>`
-    + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(qq || "")}" placeholder="Search, or paste a URL to open it" autocomplete="off"><button type="submit">Go</button></form>`
-    + `<p class="hint">Tip: <code>?q=peppino</code> searches &middot; <code>?url=https://&hellip;</code> opens a page</p></div>`;
+    + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(qq || "")}" autocomplete="off"><button type="submit">Go</button></form></div>`;
 }
 function homeBar(selfBase, queryValue) {
   let home = selfBase;
   try { home = new URL(selfBase).origin + "/"; } catch (e) {}
   return `<div class="phead"><a class="brand" href="${escHtml(home)}" title="Prometheus home">PROMETHEUS</a>`
-    + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(queryValue || "")}" placeholder="Search the web" autocomplete="off"><button type="submit">Go</button></form></div>`;
+    + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(queryValue || "")}" autocomplete="off"><button type="submit">Go</button></form></div>`;
 }
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -431,9 +427,9 @@ export default {
         + chromeCss() + heroCss()
         + `.wrap{max-width:640px;margin:0 auto;width:100%;padding:24px;box-sizing:border-box;flex:1;display:flex;flex-direction:column}`
         + `.herowrap{margin:auto 0}`
-        + `.alive{font-size:12px;color:#2f7a3f;text-align:center;padding:12px}</style></head>`
+        + `</style></head>`
         + `<body><div class="wrap"><div class="herowrap">${heroHtml(selfHome, "", false)}</div>`
-        + `<div class="alive">Prometheus proxy alive.</div><script>try{parent.postMessage({prometheus:"nav",home:true},"*")}catch(e){}</script>`
+        + `<script>try{parent.postMessage({prometheus:"nav",home:true},"*")}catch(e){}</script>`
         + `</div></body></html>`;
       return new Response(home, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
     }
