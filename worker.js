@@ -273,7 +273,7 @@ async function youTubeWatchPage(target, url, vid) {
 // a home button and the same search box, so navigation never strands you.
 function chromeCss() {
   return `.phead{display:flex;gap:10px;align-items:center;margin-bottom:20px;flex-wrap:wrap}`
-    + `.phead a.home{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:10px;border:1px solid #1f5c2e;background:#0e160e;color:#4ade80;text-decoration:none;font-size:20px;flex:none}`
+    + `.phead a.brand{color:#4ade80;font-weight:800;letter-spacing:2px;font-size:17px;text-decoration:none;white-space:nowrap;flex:none}`
     + `.phead form{display:flex;gap:8px;flex:1;min-width:200px;margin:0}`
     + `.phead input{flex:1;padding:10px 14px;border-radius:10px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:15px;background:#0e160e}`
     + `.phead button{padding:10px 20px;border-radius:10px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:14px}`;
@@ -310,7 +310,7 @@ function heroHtml(selfBase, qq, compact) {
 function homeBar(selfBase, queryValue) {
   let home = selfBase;
   try { home = new URL(selfBase).origin + "/"; } catch (e) {}
-  return `<div class="phead"><a class="home" href="${escHtml(home)}" title="Prometheus home">&#8962;</a>`
+  return `<div class="phead"><a class="brand" href="${escHtml(home)}" title="Prometheus home">PROMETHEUS</a>`
     + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(queryValue || "")}" placeholder="Search the web" autocomplete="off"><button type="submit">Go</button></form></div>`;
 }
 function escHtml(s) {
