@@ -92,6 +92,12 @@
     }
     document.getElementById('go').addEventListener('click', submit);
     document.getElementById('brand').addEventListener('click', goHome);
+    window.addEventListener('message', function (e) {
+      var b = base();
+      if (!b || !e || !e.data || e.data.prometheus !== 'nav') return;
+      try { if (e.origin !== new URL(b).origin) return; } catch (err) { return; }
+      document.body.classList.toggle('home', !!e.data.home);
+    });
     box.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
     (function init() {
       var b = base();
