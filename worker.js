@@ -20,6 +20,7 @@ const ALLOWED_HOSTS = new Set([
   "googlevideo.com",
   "duckduckgo.com",
   "html.duckduckgo.com",
+  "api.search.brave.com",
 ]);
 
 function hostAllowed(hostname) {
