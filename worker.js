@@ -38,14 +38,57 @@ const HOP_HEADERS = new Set([
 const STRIP_REQ = new Set(["host", "origin", "referer", "cf-connecting-ip", "x-forwarded-for", "x-forwarded-proto", "cf-ray", "cf-visitor"]);
 const STRIP_RES = new Set(["content-security-policy", "content-security-policy-report-only", "x-frame-options", "report-to", "nel"]);
 
+// Rewrite DDG search HTML so result links stay inside the proxy.
+function rewriteSearchHtml(bodyText, targetBase, url) {
+  const selfBase = url.origin + url.pathname;
+  const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
+  const dec = (enc) => decodeURIComponent(String(enc).replace(/\+/g, " "));
+  const target = new URL(targetBase);
+  bodyText = bodyText.replace(/href="\/\/duckduckgo\.com\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
+  bodyText = bodyText.replace(/href="\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
+  bodyText = bodyText.replace(/href="(\/(html|lite)\/[^"]*)"/g, (m, p1) => { try { return `href="${toProxy(new URL(p1, target).toString())}"`; } catch (e) { return m; } });
+  return bodyText;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
     const qq = url.searchParams.get("q");
     if (qq) {
-      const ddg = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq);
+      // Server-side search: POST the query to DDG and return rewritten HTML
+      // directly. GETs to /html/ 522 from Workers egress far more often than POSTs.
       const selfBase0 = url.origin + url.pathname;
+      const toProxy0 = (abs) => selfBase0 + "?url=" + encodeURIComponent(abs);
+      try {
+        const ddgRes = await fetch("https://html.duckduckgo.com/html/", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": "https://html.duckduckgo.com/",
+            "User-Agent": request.headers.get("User-Agent") || "Mozilla/5.0 PrometheusProxy/1.0",
+          },
+          body: "q=" + encodeURIComponent(qq),
+          redirect: "manual",
+        });
+        const bloc = ddgRes.headers.get("location");
+        if (bloc && ddgRes.status >= 300 && ddgRes.status < 400) {
+          let abs;
+          try { abs = new URL(bloc, "https://html.duckduckgo.com").toString(); } catch { abs = bloc; }
+          return Response.redirect(toProxy0(abs), ddgRes.status);
+        }
+        if (ddgRes.status === 200) {
+          const ctype0 = (ddgRes.headers.get("content-type") || "").toLowerCase();
+          if (ctype0.includes("text/html")) {
+            return new Response(rewriteSearchHtml(await ddgRes.text(), "https://html.duckduckgo.com/html/", url), {
+              status: ddgRes.status,
+              headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" },
+            });
+          }
+          return new Response(ddgRes.body, { status: ddgRes.status, headers: { "Access-Control-Allow-Origin": "*" } });
+        }
+      } catch (e) { /* fall through to GET redirect */ }
+      const ddg = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq);
       return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(ddg), 302);
     }
     if (url.pathname === "/" && !url.searchParams.has("url")) {
