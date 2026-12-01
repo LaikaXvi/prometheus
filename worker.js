@@ -295,6 +295,10 @@ function heroCss() {
     + `.hero h1{color:#4ade80;font-size:40px;margin:0 0 6px;letter-spacing:2px}`
     + `.hero.compact h1{font-size:26px}`
     + `.hero.compact{padding:8px 0 20px}`
+    + `.hero h1,.hero form{transition:transform .28s ease,opacity .28s ease,margin .28s ease}`
+    + `.hero.leaving h1{transform:translateY(-14px) scale(.82);opacity:0;margin:0}`
+    + `.hero.leaving form{transform:translateY(-10px)}`
+    + `@media (prefers-reduced-motion:reduce){.hero h1,.hero form{transition:none}}`
     + `.hero form{display:flex;gap:8px}`
     + `.hero input{flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px}`
     + `.hero button{padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px}`;
@@ -428,8 +432,9 @@ export default {
         + `.wrap{max-width:640px;margin:0 auto;width:100%;padding:24px;box-sizing:border-box;flex:1;display:flex;flex-direction:column}`
         + `.herowrap{margin:auto 0}`
         + `</style></head>`
-        + `<body><div class="wrap"><div class="herowrap">${heroHtml(selfHome, "", false)}</div>`
+        + `<body><div class="wrap"><div class="herowrap" id="herowrap">${heroHtml(selfHome, "", false)}</div>`
         + `<script>try{parent.postMessage({prometheus:"nav",home:true},"*")}catch(e){}</script>`
+        + `<script>(function(){var f=document.querySelector(".hero form");if(!f)return;f.addEventListener("submit",function(ev){ev.preventDefault();var hero=f.closest(".hero");if(hero)hero.classList.add("leaving");var q=f.q.value;setTimeout(function(){location.href=location.origin+location.pathname+"?q="+encodeURIComponent(q)},300);});})();</script>`
         + `</div></body></html>`;
       return new Response(home, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
     }
