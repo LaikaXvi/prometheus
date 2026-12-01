@@ -46,32 +46,38 @@ const STRIP_RES = new Set(["content-security-policy", "content-security-policy-r
 // sleep -> redeem -> parse result cards -> render our own results page so
 // everything stays inside the proxy.
 const MARGINALIA_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-async function marginaliaSearch(qq, url) {
+async function marginaliaSearch(qq, url, trace) {
+  const finishTrace = () => {
+    if (!trace) return null;
+    return new Response(JSON.stringify(trace), { status: 200, headers: { "content-type": "application/json" } });
+  };
   const M = "https://old-search.marginalia.nu";
   const qe = encodeURIComponent(qq);
   const h = { "User-Agent": MARGINALIA_UA, "Accept": "text/html", "Accept-Language": "en-US,en;q=0.9" };
   let r1;
   try {
     r1 = await fetch(M + "/search?query=" + qe, { headers: h });
-  } catch (e) { console.log("MARG step1 fetch threw: " + (e && e.message)); return null; }
-  console.log("MARG step1 status: " + r1.status);
-  if (!r1.ok) return null;
+  } catch (e) { trace.s1 = "threw:" + (e && e.message); return finishTrace(); }
+  trace.s1 = r1.status;
+  if (!r1.ok) return finishTrace();
   const w = await r1.text();
   if (!w.includes("sst=") && w.includes("search-result")) return renderMarginaliaResults(w, qq, url);
   const m = w.match(/sst=(S-[\w-]+)/);
-  if (!m) return null;
+  trace.sst = m ? "found" : "MISSING";
+  if (!m) return finishTrace();
   await new Promise((res) => setTimeout(res, 2200));
   let r2;
   try {
     r2 = await fetch(M + "/search?query=" + qe + "&sst=" + m[1], {
       headers: { ...h, "Referer": M + "/search?query=" + qe },
     });
-  } catch (e) { console.log("MARG step2 fetch threw: " + (e && e.message)); return null; }
-  console.log("MARG step2 status: " + r2.status);
-  if (!r2.ok) return null;
+  } catch (e) { trace.s2 = "threw:" + (e && e.message); return finishTrace(); }
+  trace.s2 = r2.status;
+  if (!r2.ok) return finishTrace();
   const html = await r2.text();
-  console.log("MARG step2 has-results: " + html.includes("search-result") + " len: " + html.length);
-  if (!html.includes("search-result")) return null;
+  trace.s2len = html.length;
+  trace.results = html.includes("search-result");
+  if (!html.includes("search-result")) return finishTrace();
   return renderMarginaliaResults(html, qq, url);
 }
 function renderMarginaliaResults(html, qq, url) {
@@ -319,6 +325,12 @@ export default {
         const hit = await caches.default.match(new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq)));
         if (hit) return hit;
       } catch (e) {}
+      if (url.searchParams.get("diag") === "1") {
+        const trace = {};
+        const mres = await marginaliaSearch(qq, url, trace);
+        if (mres && !trace.s1) return mres;
+        return new Response(JSON.stringify(trace), { status: 200, headers: { "content-type": "application/json" } });
+      }
       try {
         const mres = await marginaliaSearch(qq, url);
         if (mres) return mres;
