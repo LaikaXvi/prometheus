@@ -170,6 +170,7 @@ async function youTubeWatchPage(target, url, vid) {
     if (r.ok) watchHtml = await r.text();
   } catch (e) {}
   let title = "YouTube video " + vid, author = "", views = "", desc = "";
+  let category = "", likes = "", familySafe = "", license = "standard";
   const related = [];
   if (watchHtml) {
     try {
@@ -180,6 +181,17 @@ async function youTubeWatchPage(target, url, vid) {
         if (vd.author) author = String(vd.author).slice(0, 100);
         if (vd.viewCount) views = String(vd.viewCount);
         if (vd.shortDescription) desc = String(vd.shortDescription).slice(0, 2000);
+        try {
+          const mf = (JSON.parse(pr).microformat || {}).playerMicroformatRenderer || {};
+          if (mf.category) category = String(mf.category).slice(0, 60);
+          if (mf.likeCount) likes = String(mf.likeCount);
+          if (typeof mf.isFamilySafe === "boolean") familySafe = mf.isFamilySafe ? "Family safe" : "Not family safe";
+        } catch (e) {}
+        try {
+          const hay = ((vd.shortDescription || "") + "\n" + watchHtml.slice(0, 400000));
+          if (/creative commons|reuse allowed|\bcc[ -]?by\b/i.test(hay)) license = "cc";
+          else if (/standard youtube license/i.test(hay)) license = "standard-explicit";
+        } catch (e) {}
       }
     } catch (e) {}
     try {
@@ -225,6 +237,10 @@ async function youTubeWatchPage(target, url, vid) {
     + `.views{color:#6a9a6a;font-size:12px;margin-bottom:12px}`
     + `.player{position:relative;padding-top:56.25%;border-radius:12px;overflow:hidden;border:1px solid #1f5c2e;background:#000;margin-bottom:14px}`
     + `.player iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}`
+    + `.meta{color:#6a9a6a;font-size:12px;margin-bottom:10px}`
+    + `.lic{border-radius:8px;padding:10px 14px;font-size:13px;margin:0 0 12px;line-height:1.5}`
+    + `.lic.cc{background:#0f2b16;border:1px solid #16a34a;color:#7dd3a8}`
+    + `.lic.std{background:#221014;border:1px solid #7f2d2d;color:#e0a0a0}`
     + `.desc{background:#0e160e;border:1px solid #1f5c2e;border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.6;white-space:pre-wrap;color:#a9cfa9}`
     + `.up{display:flex;gap:10px;margin-bottom:12px;text-decoration:none;color:#c9e6c9}`
     + `.up img{width:150px;border-radius:8px}.up span{font-size:13px;line-height:1.4}`
@@ -235,6 +251,10 @@ async function youTubeWatchPage(target, url, vid) {
     + `<h1>${escHtml(title)}</h1>`
     + (author ? `<div class="by">${escHtml(author)}</div>` : "")
     + (views ? `<div class="views">${escHtml(Number(views).toLocaleString("en-US"))} views</div>` : "")
+    + ((category || likes || familySafe) ? `<div class="meta">${escHtml([category, likes ? Number(likes).toLocaleString("en-US") + " likes" : "", familySafe].filter(Boolean).join(" \u2022 "))}</div>` : "")
+    + (license === "cc"
+      ? `<div class="lic cc">\u2713 Creative Commons (reuse allowed) &mdash; still verify on YouTube before reuse.</div>`
+      : `<div class="lic std">${license === "standard-explicit" ? "Standard YouTube License" : "Standard YouTube License (assumed &mdash; no CC mark found)"} &mdash; reuse requires the owner&apos;s permission.</div>`)
     + (desc ? `<div class="desc">${escHtml(desc)}</div>` : "")
     + `</div><div><h2>Up next</h2>${upNext || "<p>Related videos unavailable.</p>"}`
     + `<div class="row"><a style="color:#4ade80" href="${escHtml(target.toString())}" target="_blank" rel="noopener">Open on YouTube</a></div>`
