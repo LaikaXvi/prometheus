@@ -26,11 +26,11 @@ const STRIP_RES = new Set(["content-security-policy", "content-security-policy-r
 // everything stays inside the proxy.
 // Brave Search API: official JSON, own index, no scraping or bot-walls.
 // Needs a free API key stored as a Worker secret named BRAVE_KEY.
-async function braveSearch(qq, url, env) {
+async function braveSearch(qq, url, env, page) {
   const ctrl = new AbortController();
   const to = setTimeout(() => ctrl.abort(), 12000);
   try {
-    const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=12&safesearch=moderate&text_decorations=false&result_filter=web", {
+    const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=12&offset=" + ((page - 1) * 12) + "&safesearch=moderate&text_decorations=false&result_filter=web", {
       headers: { "Accept": "application/json", "X-Subscription-Token": env.BRAVE_KEY },
       signal: ctrl.signal,
     });
@@ -43,7 +43,7 @@ async function braveSearch(qq, url, env) {
       desc: String(x.description || "").slice(0, 300),
     }));
     if (!items.length) return null;
-    return renderWebResults(items, qq, url, "Brave");
+    return { items, hasMore: raw.length >= 12 };
   } catch (e) {
     return null;
   } finally {
@@ -51,14 +51,14 @@ async function braveSearch(qq, url, env) {
   }
 }
 const MARGINALIA_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-async function marginaliaSearch(qq, url) {
+async function marginaliaSearch(qq, url, page) {
   const M = "https://old-search.marginalia.nu";
   const qe = encodeURIComponent(qq);
   const h = { "User-Agent": MARGINALIA_UA, "Accept": "text/html", "Accept-Language": "en-US,en;q=0.9" };
-  const r1 = await fetch(M + "/search?query=" + qe, { headers: h });
+  const r1 = await fetch(M + "/search?query=" + qe + (page > 1 ? "&offset=" + ((page - 1) * 10) : ""), { headers: h });
   if (!r1.ok) return null;
   const w = await r1.text();
-  if (!w.includes("sst=") && w.includes("search-result")) return extractMarginaliaItems(w);
+  if (!w.includes("sst=") && w.includes("search-result")) return wrapMarginalia(w);
   const m = w.match(/sst=(S-[\w-]+)/);
   if (!m) return null;
   await new Promise((res) => setTimeout(res, 2200));
@@ -68,31 +68,36 @@ async function marginaliaSearch(qq, url) {
   if (!r2.ok) return null;
   const html = await r2.text();
   if (!html.includes("search-result")) return null;
-  return extractMarginaliaItems(html);
+  return wrapMarginalia(html);
+}
+function wrapMarginalia(html) {
+  const all = extractMarginaliaItems(html);
+  if (!all.length) return null;
+  return { items: all, hasMore: all.length > 12 };
 }
 function extractMarginaliaItems(html) {
   const strip = (x) => x.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
   const items = [];
   const blocks = [...html.matchAll(/<section[^>]*class="card search-result"[^>]*>([\s\S]*?)<\/section>/g)];
-  for (const b of blocks.slice(0, 12)) {
+  for (const b of blocks) {
     const u = b[1].match(/<a[^>]+class="title"[^>]+href="([^"]+)"/);
     if (!u || !/^https?:\/\//.test(u[1])) continue;
     const t = b[1].match(/<a[^>]+class="title"[^>]*>([\s\S]*?)<\/a>/);
     const d = b[1].match(/<p class="description">([\s\S]*?)<\/p>/);
     items.push({ url: u[1], title: t ? strip(t[1]).slice(0, 150) || u[1] : u[1], desc: d ? strip(d[1]).slice(0, 300) : "" });
-    if (items.length >= 12) break;
   }
   return items;
 }
-function renderWebResults(items, qq, url, source) {
+function renderWebResults(items, qq, url, source, page, hasMore) {
   items = (items || []).filter((it) => it && /^https?:\/\//.test(it.url)).slice(0, 12);
   if (!items.length) return null;
+  page = Math.min(20, Math.max(1, page | 0 || 1));
   const selfBase = url.origin + url.pathname;
   const cards = items.map((it, i) =>
     `<div class="r"><div class="n">${i + 1}</div><div><a class="t" href="${escHtml(selfBase + "?url=" + encodeURIComponent(it.url))}">${escHtml(it.title)}</a>`
     + `<div class="u">${escHtml(it.url.length > 80 ? it.url.slice(0, 80) + "\u2026" : it.url)}</div>`
     + (it.desc ? `<div class="d">${escHtml(it.desc)}</div>` : "") + `</div></div>`).join("");
-  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+  const pageHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>${escHtml(qq)} - Prometheus Search</title>`
     + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
@@ -101,15 +106,19 @@ function renderWebResults(items, qq, url, source) {
     + `.r{display:flex;gap:12px;margin-bottom:20px}.n{color:#2f7a3f;font-weight:700}`
     + `a.t{color:#7dd3a8;font-size:16px;font-weight:600;text-decoration:none}a.t:hover{text-decoration:underline}`
     + `.u{color:#4ade80;font-size:12px;margin:2px 0;word-break:break-all}.d{font-size:13px;line-height:1.5;color:#a9cfa9}`
-    + `.src{margin-top:28px;font-size:12px;color:#2f7a3f}</style></head>`
-    + `<body><div class="wrap">${heroHtml(selfBase, qq, true)}`
+    + `.src{margin-top:28px;font-size:12px;color:#2f7a3f}`
+    + `.pager{display:flex;gap:8px;justify-content:center;margin:28px 0 8px;flex-wrap:wrap}`
+    + `.pg{padding:8px 14px;border:1px solid #1f5c2e;border-radius:8px;color:#4ade80;text-decoration:none;font-size:14px}`
+    + `.pg.cur{background:#16a34a;color:#fff;border-color:#16a34a}</style></head>`
+    + `<body><div class="wrap"><div id="rhero">${heroHtml(selfBase, qq, true)}</div><script>try{if(window.self!==window.top){document.getElementById('rhero').style.display='none'}}catch(e){}</script>`
     + cards
+    + pagerHtml(selfBase, qq, page, !!hasMore)
     + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script>`
     + `</div></body></html>`;
-  const res = new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+  const res = new Response(pageHtml, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   try {
     const cache = caches.default;
-    cache.put(new Request(selfBase + "?q=" + encodeURIComponent(qq)), res.clone()).catch(() => {});
+    cache.put(new Request(selfBase + "?q=" + encodeURIComponent(qq) + "&p=" + page), res.clone()).catch(() => {});
   } catch (e) {}
   return res;
 }
@@ -295,9 +304,9 @@ function heroCss() {
     + `.hero h1{color:#4ade80;font-size:40px;margin:0 0 6px;letter-spacing:2px}`
     + `.hero.compact h1{font-size:26px}`
     + `.hero.compact{padding:8px 0 20px}`
-    + `.hero h1,.hero form{transition:transform .28s ease,opacity .28s ease,margin .28s ease}`
-    + `.hero.leaving h1{transform:translateY(-14px) scale(.82);opacity:0;margin:0}`
-    + `.hero.leaving form{transform:translateY(-10px)}`
+    + `.hero h1,.hero form{transition:transform .65s cubic-bezier(.22,.61,.21,1),opacity .65s cubic-bezier(.22,.61,.21,1),margin .65s cubic-bezier(.22,.61,.21,1);will-change:transform,opacity}`
+    + `.hero.leaving h1{transform:translateY(-26px) scale(.86);opacity:0;margin:0}`
+    + `.hero.leaving form{transform:translateY(-18px);opacity:.25}`
     + `@media (prefers-reduced-motion:reduce){.hero h1,.hero form{transition:none}}`
     + `.hero form{display:flex;gap:8px}`
     + `.hero input{flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px}`
@@ -312,6 +321,16 @@ function homeBar(selfBase, queryValue) {
   try { home = new URL(selfBase).origin + "/"; } catch (e) {}
   return `<div class="phead"><a class="brand" href="${escHtml(home)}" title="Prometheus home">PROMETHEUS</a>`
     + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(queryValue || "")}" autocomplete="off"><button type="submit">Go</button></form></div>`;
+}
+function pagerHtml(selfBase, qq, page, hasMore) {
+  const link = (p, label, cls) => `<a class="pg${cls ? " " + cls : ""}" href="${escHtml(selfBase + "?q=" + encodeURIComponent(qq) + (p > 1 ? "&p=" + p : ""))}">${label}</a>`;
+  const lo = Math.max(1, page - 2);
+  const hi = hasMore ? page + 2 : page;
+  let h = '<div class="pager">';
+  if (page > 1) h += link(page - 1, "&larr; Prev");
+  for (let p = lo; p <= hi; p++) h += link(p, String(p), p === page ? "cur" : "");
+  if (hasMore) h += link(page + 1, "Next &rarr;");
+  return h + "</div>";
 }
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -358,25 +377,27 @@ export default {
 
     const qq = url.searchParams.get("q");
     if (qq) {
+      const page = Math.min(20, Math.max(1, parseInt(url.searchParams.get("p") || "1", 10) || 1));
+      const cacheKey = new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq) + "&p=" + page);
       if (looksLikeUrl(qq)) {
         const selfBase0 = url.origin + url.pathname;
         return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(asUrl(qq)), 302);
       }
       try {
-        const hit = await caches.default.match(new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq)));
+        const hit = await caches.default.match(cacheKey);
         if (hit) return hit;
       } catch (e) {}
       try {
         if (env && env.BRAVE_KEY) {
-          const bres = await braveSearch(qq, url, env);
-          if (bres) return bres;
+          const bres = await braveSearch(qq, url, env, page);
+          if (bres && bres.items.length) return renderWebResults(bres.items.slice(0, 12), qq, url, "Brave", page, bres.hasMore);
         }
       } catch (e) { /* fall through to Marginalia */ }
       try {
-        const items = await marginaliaSearch(qq, url);
-        if (items && items.length) {
-          const mres = renderWebResults(items, qq, url, "Marginalia");
-          if (mres) return mres;
+        const mres = await marginaliaSearch(qq, url, page);
+        if (mres && mres.items.length) {
+          const rendered = renderWebResults(mres.items.slice(0, 12), qq, url, "Marginalia", page, mres.hasMore);
+          if (rendered) return rendered;
         }
       } catch (e) { /* fall through to DDG */ }
       // Server-side search: POST the query to DDG and return rewritten HTML
@@ -434,7 +455,7 @@ export default {
         + `</style></head>`
         + `<body><div class="wrap"><div class="herowrap" id="herowrap">${heroHtml(selfHome, "", false)}</div>`
         + `<script>try{parent.postMessage({prometheus:"nav",home:true},"*")}catch(e){}</script>`
-        + `<script>(function(){var f=document.querySelector(".hero form");if(!f)return;f.addEventListener("submit",function(ev){ev.preventDefault();var hero=f.closest(".hero");if(hero)hero.classList.add("leaving");var q=f.q.value;setTimeout(function(){location.href=location.origin+location.pathname+"?q="+encodeURIComponent(q)},300);});})();</script>`
+        + `<script>(function(){var f=document.querySelector(".hero form");if(!f)return;f.addEventListener("submit",function(ev){ev.preventDefault();var hero=f.closest(".hero");if(hero)hero.classList.add("leaving");var q=f.q.value;setTimeout(function(){location.href=location.origin+location.pathname+"?q="+encodeURIComponent(q)},640);});})();</script>`
         + `</div></body></html>`;
       return new Response(home, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
     }
