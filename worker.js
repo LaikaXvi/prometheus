@@ -279,7 +279,9 @@ function chromeCss() {
     + `.phead button{padding:10px 20px;border-radius:10px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:14px}`;
 }
 function homeBar(selfBase, queryValue) {
-  return `<div class="phead"><a class="home" href="${escHtml(selfBase + "/")}" title="Prometheus home">&#8962;</a>`
+  let home = selfBase;
+  try { home = new URL(selfBase).origin + "/"; } catch (e) {}
+  return `<div class="phead"><a class="home" href="${escHtml(home)}" title="Prometheus home">&#8962;</a>`
     + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(queryValue || "")}" placeholder="Search the web" autocomplete="off"><button type="submit">Go</button></form></div>`;
 }
 function escHtml(s) {
