@@ -29,6 +29,7 @@
     background: #16a34a; color: #fff; border: none; border-radius: 12px;
   }
   #go:hover { background: #22c55e; }
+  body.home #bar, body.home #hint { display: none; }
   #hint {
     max-width: 860px; margin: 0 auto; padding: 8px 18px 12px; width: 100%;
     box-sizing: border-box; color: #2f7a3f; font-size: 12px;
@@ -68,6 +69,7 @@
     }
     function submit() {
       err.style.display = 'none';
+      document.body.classList.remove('home');
       var raw = box.value.trim();
       if (!raw) { showErr('Type a search or paste a URL first.'); return; }
       var b = base();
@@ -85,6 +87,7 @@
       var b = base();
       if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
       box.value = '';
+      document.body.classList.add('home');
       frame.src = b + '/';
     }
     document.getElementById('go').addEventListener('click', submit);
@@ -95,7 +98,7 @@
       if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
       var u = new URLSearchParams(location.search).get('u');
       if (u) { box.value = u; submit(); }
-      else { frame.src = b + '/'; }
+      else { document.body.classList.add('home'); frame.src = b + '/'; }
     })();
   </script>
 </body>
