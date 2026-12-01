@@ -15,7 +15,12 @@ const HOP_HEADERS = new Set([
   "te", "trailers", "transfer-encoding", "upgrade",
 ]);
 const STRIP_REQ = new Set(["host", "origin", "referer", "cf-connecting-ip", "x-forwarded-for", "x-forwarded-proto", "cf-ray", "cf-visitor"]);
-const STRIP_RES = new Set(["content-security-policy", "content-security-policy-report-only", "x-frame-options", "report-to", "nel"]);
+const STRIP_RES = new Set([
+  "content-security-policy", "content-security-policy-report-only",
+  "x-frame-options", "report-to", "nel",
+  "cross-origin-opener-policy", "cross-origin-embedder-policy",
+  "cross-origin-resource-policy", "permissions-policy",
+]);
 
 // A DDG bot-check ("anomaly" captcha) can never complete through the proxy:
 // its images/cookies/tokens belong to the Worker's egress session, so serve
@@ -122,161 +127,351 @@ function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force)
   } catch (e) {}
   return res;
 }
-// Full YouTube watch rendering inside the proxy: YouTube's own JS can't run
-// here (absolute-URL resources bypass us, reCAPTCHA v3 is domain-locked, and
-// innertube starves datacenter IPs). So we parse the server-rendered data out
-// of the watch HTML and render our own complete watch page: working player,
-// title, author, views, description, and Up Next.
-function extractJsonVar(html, name) {
-  const key = name + " = ";
-  const i = html.indexOf(key);
-  if (i < 0) return null;
-  let j = html.indexOf("{", i);
-  if (j < 0) return null;
-  let depth = 0, k = j, instr = false, esc = false;
-  while (k < html.length) {
-    const c = html[k];
-    if (instr) {
-      if (esc) esc = false;
-      else if (c === "\\") esc = true;
-      else if (c === '"') instr = false;
-    } else {
-      if (c === '"') instr = true;
-      else if (c === "{") depth++;
-      else if (c === "}") { depth--; if (depth === 0) return html.slice(j, k + 1); }
-    }
-    k++;
-  }
-  return null;
+function isYouTubeHost(h) {
+  h = (h || "").toLowerCase();
+  return h === "youtube.com" || h === "www.youtube.com" || h === "m.youtube.com" || h === "youtu.be" || h.endsWith(".youtube.com");
 }
-function youTubeVideoId(target) {
-  const h = target.hostname.toLowerCase();
-  if (h === "youtu.be") {
-    const id = target.pathname.split("/")[1] || "";
-    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
-  }
-  if (h === "youtube.com" || h === "www.youtube.com" || h === "m.youtube.com") {
-    const p = target.pathname;
-    if ((p === "/watch" || p === "/watch/") && target.searchParams.has("v")) {
-      const id = target.searchParams.get("v") || "";
-      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
-    }
-    for (const prefix of ["/shorts/", "/embed/", "/live/", "/v/"]) {
-      if (p.startsWith(prefix)) {
-        const id = p.slice(prefix.length).split("/")[0].split("?")[0];
-        return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
-      }
-    }
-  }
-  return null;
+function safeJsonForScript(val) {
+  return JSON.stringify(val).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
-async function youTubeWatchPage(target, url, vid) {
-  let watchHtml = "";
-  try {
-    const ctrl = new AbortController();
-    const to = setTimeout(() => ctrl.abort(), 15000);
-    const r = await fetch(target.toString(), {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-      signal: ctrl.signal,
-    });
-    clearTimeout(to);
-    if (r.ok) watchHtml = await r.text();
-  } catch (e) {}
-  let title = "YouTube video " + vid, author = "", views = "", desc = "";
-  let category = "", likes = "", familySafe = "", license = "standard";
-  const related = [];
-  if (watchHtml) {
-    try {
-      const pr = extractJsonVar(watchHtml, "ytInitialPlayerResponse");
-      if (pr) {
-        const vd = (JSON.parse(pr).videoDetails) || {};
-        if (vd.title) title = String(vd.title).slice(0, 150);
-        if (vd.author) author = String(vd.author).slice(0, 100);
-        if (vd.viewCount) views = String(vd.viewCount);
-        if (vd.shortDescription) desc = String(vd.shortDescription).slice(0, 2000);
-        try {
-          const mf = (JSON.parse(pr).microformat || {}).playerMicroformatRenderer || {};
-          if (mf.category) category = String(mf.category).slice(0, 60);
-          if (mf.likeCount) likes = String(mf.likeCount);
-          if (typeof mf.isFamilySafe === "boolean") familySafe = mf.isFamilySafe ? "Family safe" : "Not family safe";
-        } catch (e) {}
-        try {
-          const hay = ((vd.shortDescription || "") + "\n" + watchHtml.slice(0, 400000));
-          if (/creative commons|reuse allowed|\bcc[ -]?by\b/i.test(hay)) license = "cc";
-          else if (/standard youtube license/i.test(hay)) license = "standard-explicit";
-        } catch (e) {}
-      }
-    } catch (e) {}
-    try {
-      const seen = new Set([vid]);
-      const re = /"compactVideoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/g;
-      let m;
-      while ((m = re.exec(watchHtml)) && related.length < 10) {
-        if (seen.has(m[1])) continue;
-        seen.add(m[1]);
-        const slice = watchHtml.slice(m.index, m.index + 1200);
-        let t = "";
-        const ts = slice.match(/"simpleText":"((?:[^"\\]|\\.)*)"/)
-          || slice.match(/"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/);
-        if (ts) { try { t = JSON.parse('"' + ts[1] + '"'); } catch (e) { t = ts[1]; } }
-        related.push({ id: m[1], title: (t || m[1]).slice(0, 100) });
-      }
-    } catch (e) {}
-  }
-  if (!watchHtml) {
-    try {
-      const r = await fetch("https://www.youtube.com/oembed?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + vid) + "&format=json", {
-        headers: { "User-Agent": "Mozilla/5.0 PrometheusProxy/1.0" },
-      });
-      if (r.ok) {
-        const j = await r.json();
-        if (j && j.title) title = String(j.title).slice(0, 150);
-        if (j && j.author_name) author = String(j.author_name).slice(0, 100);
-      }
-    } catch (e) {}
-  }
+// Inject <base> + client shim into proxied YouTube HTML so the actual YouTube
+// page renders inside the Prometheus shell, API calls (/youtubei/v1/*) stay
+// routed through the Worker, links/search stay in-proxy, and watch pages
+// automatically fall back to the youtube-nocookie embed player if native
+// playback fails (e.g. datacenter IP / BotGuard / LOGIN_REQUIRED).
+function rewriteYouTubeHtml(bodyText, target, url) {
   const selfBase = url.origin + url.pathname;
-  const upNext = related.map((r) =>
-    `<a class="up" href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + r.id))}">`
-    + `<img loading="lazy" src="${escHtml("https://i.ytimg.com/vi/" + r.id + "/mqdefault.jpg")}">`
-    + `<span>${escHtml(r.title)}</span></a>`).join("");
-  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
-    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
-    + `<title>${escHtml(title)} - Prometheus</title>`
-    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
-    + `.wrap{max-width:1060px;margin:0 auto}.main{display:grid;grid-template-columns:1fr;gap:24px}`
-    + `@media(min-width:900px){.main{grid-template-columns:1fr 320px}}`
-    + `h1{color:#e6f5e6;font-size:18px;margin:0 0 4px}.by{color:#4ade80;font-size:13px;margin-bottom:6px}`
-    + `.views{color:#6a9a6a;font-size:12px;margin-bottom:12px}`
-    + `.player{position:relative;padding-top:56.25%;border-radius:12px;overflow:hidden;border:1px solid #1f5c2e;background:#000;margin-bottom:14px}`
-    + `.player iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}`
-    + `.meta{color:#6a9a6a;font-size:12px;margin-bottom:10px}`
-    + `.lic{border-radius:8px;padding:10px 14px;font-size:13px;margin:0 0 12px;line-height:1.5}`
-    + `.lic.cc{background:#0f2b16;border:1px solid #16a34a;color:#7dd3a8}`
-    + `.lic.std{background:#221014;border:1px solid #7f2d2d;color:#e0a0a0}`
-    + `.desc{background:#0e160e;border:1px solid #1f5c2e;border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.6;white-space:pre-wrap;color:#a9cfa9}`
-    + `.up{display:flex;gap:10px;margin-bottom:12px;text-decoration:none;color:#c9e6c9}`
-    + `.up img{width:150px;border-radius:8px}.up span{font-size:13px;line-height:1.4}`
-    + `.up:hover span{text-decoration:underline}h2{color:#4ade80;font-size:15px;margin:0 0 12px}`
-    + `.row{margin-top:16px}`
-    + chromeCss() + `</style></head>`
-    + `<body><div class="wrap">${homeBar(url.origin + url.pathname, "")}<div class="main"><div>`
-    + `<div class="player"><iframe src="https://www.youtube-nocookie.com/embed/${vid}" allowfullscreen allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"></iframe></div>`
-    + `<h1>${escHtml(title)}</h1>`
-    + (author ? `<div class="by">${escHtml(author)}</div>` : "")
-    + (views ? `<div class="views">${escHtml(Number(views).toLocaleString("en-US"))} views</div>` : "")
-    + ((category || likes || familySafe) ? `<div class="meta">${escHtml([category, likes ? Number(likes).toLocaleString("en-US") + " likes" : "", familySafe].filter(Boolean).join(" \u2022 "))}</div>` : "")
-    + (license === "cc"
-      ? `<div class="lic cc">\u2713 Creative Commons (reuse allowed) &mdash; still verify on YouTube before reuse.</div>`
-      : `<div class="lic std">${license === "standard-explicit" ? "Standard YouTube License" : "Standard YouTube License (assumed &mdash; no CC mark found)"} &mdash; reuse requires the owner&apos;s permission.</div>`)
-    + (desc ? `<div class="desc">${escHtml(desc)}</div>` : "")
-    + `</div><div><h2>Up next</h2>${upNext || "<p>Related videos unavailable.</p>"}`
-    + `<div class="row"><a style="color:#4ade80" href="${escHtml(target.toString())}" target="_blank" rel="noopener">Open on YouTube</a></div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script>`
-    + `</div></div></div></body></html>`;
-  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+  const baseTag = `<base href="${escHtml(target.origin + "/")}">`;
+  const shim = String.raw`<script>(function(){
+  var SELF_BASE = ${safeJsonForScript(selfBase)};
+  var CURRENT_URL = ${safeJsonForScript(target.toString())};
+  var TARGET_ORIGIN = ${safeJsonForScript(target.origin)};
+
+  function notifyParent() {
+    try {
+      parent.postMessage({ prometheus: "nav", home: false, url: CURRENT_URL, title: document.title || "" }, "*");
+    } catch (e) {}
+  }
+  notifyParent();
+
+  function toProxy(u) {
+    try {
+      var abs = new URL(u, CURRENT_URL).toString();
+      if (abs.indexOf(SELF_BASE + "?url=") === 0 || abs.indexOf(SELF_BASE + "?q=") === 0) return abs;
+      if (!/^https?:\/\//i.test(abs)) return u;
+      return SELF_BASE + "?url=" + encodeURIComponent(abs);
+    } catch (e) { return u; }
+  }
+
+  function shouldProxyRequest(u) {
+    try {
+      var parsed = new URL(u, CURRENT_URL);
+      if (parsed.origin === location.origin) return false;
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      var h = parsed.hostname.toLowerCase();
+      if (h === "www.youtube-nocookie.com" || h === "youtube-nocookie.com") return false;
+      return h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be" || h.endsWith(".googlevideo.com");
+    } catch (e) { return false; }
+  }
+
+  function isTelemetryUrl(u) {
+    try {
+      var p = new URL(u, CURRENT_URL).pathname;
+      return p.indexOf("/api/stats/") === 0 || p.indexOf("/youtubei/v1/log_event") === 0 || p === "/ptracking" || p === "/generate_204";
+    } catch (e) { return false; }
+  }
+
+  // Neutralize service worker registration on the Worker origin.
+  try {
+    if (navigator.serviceWorker && navigator.serviceWorker.register) {
+      navigator.serviceWorker.register = function() {
+        return Promise.reject(new Error("ServiceWorker disabled in proxy"));
+      };
+    }
+  } catch (e) {}
+
+  // Drop telemetry beacons so they don't waste Worker quota or spam errors.
+  try {
+    if (navigator.sendBeacon) {
+      var origBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function(u, data) {
+        if (isTelemetryUrl(u)) return true;
+        return origBeacon(shouldProxyRequest(u) ? toProxy(u) : u, data);
+      };
+    }
+  } catch (e) {}
+
+  // Hook fetch() so YouTube's /youtubei/v1/* POSTs and media calls stay in-proxy.
+  try {
+    var origFetch = window.fetch;
+    window.fetch = function(input, init) {
+      try {
+        if (typeof input === "string" || input instanceof URL) {
+          var s = String(input);
+          if (isTelemetryUrl(s)) return Promise.resolve(new Response("", { status: 204 }));
+          if (shouldProxyRequest(s)) {
+            var nextInit = init ? Object.assign({}, init) : {};
+            if (nextInit.mode === "cors" || nextInit.mode === "no-cors") nextInit.mode = "same-origin";
+            return origFetch.call(window, toProxy(s), nextInit);
+          }
+        } else if (input instanceof Request) {
+          var ru = input.url;
+          if (isTelemetryUrl(ru)) return Promise.resolve(new Response("", { status: 204 }));
+          if (shouldProxyRequest(ru)) {
+            var reqInit = Object.assign({
+              method: input.method,
+              headers: input.headers,
+              redirect: input.redirect,
+              signal: input.signal
+            }, init || {});
+            if (reqInit.mode === "cors" || reqInit.mode === "no-cors") reqInit.mode = "same-origin";
+            if (reqInit.method !== "GET" && reqInit.method !== "HEAD" && !(init && "body" in init)) {
+              return input.clone().arrayBuffer().then(function(buf) {
+                if (buf && buf.byteLength) reqInit.body = buf;
+                return origFetch.call(window, toProxy(ru), reqInit);
+              });
+            }
+            return origFetch.call(window, toProxy(ru), reqInit);
+          }
+        }
+      } catch (e) {}
+      return origFetch.apply(window, arguments);
+    };
+  } catch (e) {}
+
+  // Hook XMLHttpRequest so legacy XHR API/player requests stay in-proxy.
+  try {
+    var origXhrOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, u) {
+      try {
+        if (typeof u === "string" && shouldProxyRequest(u)) {
+          var args = Array.prototype.slice.call(arguments);
+          args[1] = toProxy(u);
+          return origXhrOpen.apply(this, args);
+        }
+      } catch (e) {}
+      return origXhrOpen.apply(this, arguments);
+    };
+  } catch (e) {}
+
+  // Keep history.pushState / replaceState anchored to ?url=... on the Worker.
+  function wrapHistory(fnName) {
+    try {
+      var orig = history[fnName];
+      history[fnName] = function(state, title, u) {
+        if (u != null && u !== "") {
+          try {
+            var abs = new URL(String(u), CURRENT_URL).toString();
+            if (/^https?:\/\//i.test(abs)) {
+              CURRENT_URL = abs;
+              u = toProxy(abs);
+              notifyParent();
+              schedulePlayerCheck();
+            }
+          } catch (e) {}
+        }
+        return orig.call(history, state, title, u);
+      };
+    } catch (e) {}
+  }
+  wrapHistory("pushState");
+  wrapHistory("replaceState");
+
+  // Intercept link clicks (including Shadow DOM via composedPath) so navigation
+  // always loads through the Worker instead of hitting X-Frame-Options.
+  document.addEventListener("click", function(e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var path = e.composedPath ? e.composedPath() : [];
+    var a = null;
+    for (var i = 0; i < path.length; i++) {
+      if (path[i] && path[i].tagName === "A" && path[i].getAttribute && path[i].getAttribute("href")) {
+        a = path[i];
+        break;
+      }
+    }
+    if (!a && e.target && e.target.closest) a = e.target.closest("a[href]");
+    if (!a) return;
+    var raw = a.getAttribute("href");
+    if (!raw || raw.charAt(0) === "#" || /^javascript:/i.test(raw)) return;
+    try {
+      var abs = new URL(raw, CURRENT_URL).toString();
+      if (!/^https?:\/\//i.test(abs)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      location.href = toProxy(abs);
+    } catch (err) {}
+  }, true);
+
+  // Intercept GET forms (e.g. YouTube's search bar) to stay inside the proxy.
+  document.addEventListener("submit", function(e) {
+    var form = e.target;
+    if (!form || form.tagName !== "FORM") return;
+    var method = (form.getAttribute("method") || "get").toLowerCase();
+    if (method !== "get") return;
+    try {
+      var action = new URL(form.getAttribute("action") || CURRENT_URL, CURRENT_URL);
+      var fd = new FormData(form);
+      fd.forEach(function(val, key) { action.searchParams.set(key, String(val)); });
+      e.preventDefault();
+      e.stopPropagation();
+      location.href = toProxy(action.toString());
+    } catch (err) {}
+  }, true);
+
+  // Watch-page native playback monitor + seamless youtube-nocookie embed fallback.
+  function getVideoId(u) {
+    try {
+      var parsed = new URL(u, TARGET_ORIGIN);
+      var h = parsed.hostname.toLowerCase();
+      if (h === "youtu.be") {
+        var id0 = parsed.pathname.split("/")[1] || "";
+        return /^[A-Za-z0-9_-]{11}$/.test(id0) ? id0 : null;
+      }
+      if (h === "youtube.com" || h.endsWith(".youtube.com")) {
+        if ((parsed.pathname === "/watch" || parsed.pathname === "/watch/") && parsed.searchParams.has("v")) {
+          var id1 = parsed.searchParams.get("v") || "";
+          return /^[A-Za-z0-9_-]{11}$/.test(id1) ? id1 : null;
+        }
+        var prefixes = ["/shorts/", "/live/", "/embed/", "/v/"];
+        for (var i = 0; i < prefixes.length; i++) {
+          if (parsed.pathname.indexOf(prefixes[i]) === 0) {
+            var id2 = parsed.pathname.slice(prefixes[i].length).split("/")[0].split("?")[0];
+            return /^[A-Za-z0-9_-]{11}$/.test(id2) ? id2 : null;
+          }
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  var mountedVid = null;
+  var checkTimer = null;
+  var deadlineTimer = null;
+
+  function findPlayerHost() {
+    var sels = [
+      "#player-container-inner",
+      "#movie_player",
+      "ytd-player #container",
+      "#player-container",
+      "#player-container-id",
+      "#shorts-player",
+      "#player"
+    ];
+    for (var i = 0; i < sels.length; i++) {
+      var el = document.querySelector(sels[i]);
+      if (el && el.offsetWidth > 0) return el;
+    }
+    for (var j = 0; j < sels.length; j++) {
+      var el2 = document.querySelector(sels[j]);
+      if (el2) return el2;
+    }
+    return null;
+  }
+
+  function hasNativeError() {
+    var errSels = [
+      ".ytp-error",
+      ".ytp-error-content-wrap",
+      "yt-player-error-message-renderer",
+      "#error-screen"
+    ];
+    for (var i = 0; i < errSels.length; i++) {
+      var el = document.querySelector(errSels[i]);
+      if (el && !el.hidden && el.offsetHeight > 0 && (el.textContent || "").trim().length > 0) return true;
+    }
+    try {
+      var pr = window.ytInitialPlayerResponse;
+      if (pr && pr.playabilityStatus && pr.playabilityStatus.status && pr.playabilityStatus.status !== "OK") {
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function hasWorkingVideo() {
+    var vids = document.querySelectorAll("video");
+    for (var i = 0; i < vids.length; i++) {
+      var v = vids[i];
+      if (v.error) return false;
+      if (v.readyState >= 2 && (v.duration > 0 || !v.paused)) return true;
+    }
+    return false;
+  }
+
+  function mountEmbed(vid) {
+    if (!vid || mountedVid === vid) return;
+    var host = findPlayerHost();
+    if (!host) return;
+    mountedVid = vid;
+    try {
+      var vids = document.querySelectorAll("video");
+      for (var i = 0; i < vids.length; i++) {
+        try { vids[i].pause(); vids[i].muted = true; } catch (e) {}
+      }
+    } catch (e) {}
+    var existing = document.querySelectorAll("iframe[data-prometheus-embed]");
+    for (var k = 0; k < existing.length; k++) existing[k].remove();
+    try {
+      if (getComputedStyle(host).position === "static") host.style.position = "relative";
+      if (host.getBoundingClientRect().height < 140) {
+        host.style.aspectRatio = "16 / 9";
+        host.style.minHeight = "360px";
+      }
+    } catch (e) {}
+    var iframe = document.createElement("iframe");
+    iframe.setAttribute("data-prometheus-embed", vid);
+    iframe.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(vid) + "?rel=0";
+    iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+    iframe.allowFullscreen = true;
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    iframe.style.cssText = "position:absolute;inset:0;width:100%;height:100%;border:0;z-index:2147483640;background:#000;";
+    host.appendChild(iframe);
+  }
+
+  function schedulePlayerCheck() {
+    clearInterval(checkTimer);
+    clearTimeout(deadlineTimer);
+    var vid = getVideoId(CURRENT_URL);
+    if (!vid) {
+      mountedVid = null;
+      return;
+    }
+    if (mountedVid && mountedVid !== vid) {
+      mountedVid = null;
+      var stale = document.querySelectorAll("iframe[data-prometheus-embed]");
+      for (var i = 0; i < stale.length; i++) stale[i].remove();
+    }
+    checkTimer = setInterval(function() {
+      if (mountedVid === vid) { clearInterval(checkTimer); return; }
+      if (hasWorkingVideo()) { clearInterval(checkTimer); clearTimeout(deadlineTimer); return; }
+      if (hasNativeError()) {
+        mountEmbed(vid);
+        if (mountedVid === vid) { clearInterval(checkTimer); clearTimeout(deadlineTimer); }
+      }
+    }, 400);
+    deadlineTimer = setTimeout(function() {
+      if (mountedVid === vid) return;
+      if (!hasWorkingVideo()) mountEmbed(vid);
+      clearInterval(checkTimer);
+    }, 5500);
+  }
+
+  document.addEventListener("DOMContentLoaded", function() {
+    notifyParent();
+    schedulePlayerCheck();
+  });
+  window.addEventListener("load", function() {
+    notifyParent();
+    schedulePlayerCheck();
+  });
+})();</script>`;
+
+  const inject = baseTag + shim;
+  if (/<head[^>]*>/i.test(bodyText)) {
+    return bodyText.replace(/<head[^>]*>/i, (m) => m + inject);
+  }
+  return inject + bodyText;
 }
 // Shared page chrome: every worker-rendered page gets the same header with
 // a home button and the same search box, so navigation never strands you.
@@ -334,85 +529,6 @@ function pagerHtml(selfBase, qq, page, hasMore, maxPage) {
   if (hasMore) h += link(page + 1, "Next &rarr;");
   return h + "</div>";
 }
-function isYouTubeHost(h) {
-  h = h.toLowerCase();
-  return h === "youtube.com" || h === "www.youtube.com" || h === "m.youtube.com" || h === "youtu.be";
-}
-function isYouTubeHome(target) {
-  return isYouTubeHost(target.hostname) && (target.pathname === "/" || target.pathname === "");
-}
-function isYouTubeSearch(target) {
-  return isYouTubeHost(target.hostname) && target.pathname === "/results" && target.searchParams.has("search_query");
-}
-function youTubeHomePage(url) {
-  const selfBase = url.origin + url.pathname;
-  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
-    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
-    + `<title>YouTube - Prometheus</title>`
-    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
-    + chromeCss()
-    + `.wrap{max-width:640px;margin:0 auto}</style></head>`
-    + `<body><div class="wrap">${homeBar(selfBase, "")}`
-    + `<div style="text-align:center;padding:48px 0 0"><h1 style="color:#e6f5e6;font-size:34px;margin:0 0 6px">YouTube</h1>`
-    + `<p style="color:#6a9a6a;font-size:14px;margin:0 0 24px">Search videos, rendered inside the proxy.</p>`
-    + `<form action="${escHtml(selfBase)}" method="get"><div style="display:flex;gap:8px"><input name="ytq" value="" placeholder="Search YouTube" autocomplete="off" style="flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px"><button type="submit" style="padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px">Go</button></div></form>`
-    + `</div></div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script></body></html>`;
-  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
-}
-function extractYouTubeSearch(html) {
-  const out = [];
-  const seen = new Set();
-  const re = /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/g;
-  let m;
-  const unq = (x) => { try { return JSON.parse('"' + x + '"'); } catch (e) { return x; } };
-  while ((m = re.exec(html)) && out.length < 20) {
-    const id = m[1];
-    if (seen.has(id)) continue;
-    const slice = html.slice(m.index, m.index + 2500);
-    const t = slice.match(/"title":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/);
-    const title = t ? unq(t[1]).slice(0, 120) : id;
-    let ch = "";
-    const lb = slice.match(/"longBylineText":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/) || slice.match(/"shortBylineText":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/);
-    if (lb) ch = unq(lb[1]).slice(0, 80);
-    let views = "";
-    const vc = slice.match(/"viewCountText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
-    if (vc) views = unq(vc[1]).slice(0, 60);
-    let dur = "";
-    const ln = slice.match(/"lengthText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
-    if (ln) dur = unq(ln[1]).slice(0, 20);
-    let thumb = "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg";
-    const th = slice.match(/"url":"(https:\/\/i\.ytimg\.com\/vi\/[^"]+)"/);
-    if (th) thumb = unq(th[1]);
-    seen.add(id);
-    out.push({ id, title, ch, views, dur, thumb });
-  }
-  return out;
-}
-function youTubeSearchPage(items, qq, url) {
-  const selfBase = url.origin + url.pathname;
-  const cards = items.map((it) =>
-    `<a class="yt" href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + it.id))}">`
-    + `<span class="th"><img loading="lazy" src="${escHtml(it.thumb)}"><span class="du">${escHtml(it.dur)}</span></span>`
-    + `<span class="ti">${escHtml(it.title)}</span>`
-    + `<span class="me">${escHtml([it.ch, it.views].filter(Boolean).join(" \u2022 "))}</span></a>`).join("");
-  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
-    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
-    + `<title>${escHtml(qq)} - YouTube - Prometheus</title>`
-    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
-    + chromeCss()
-    + `.wrap{max-width:900px;margin:0 auto}.grid{display:grid;grid-template-columns:1fr;gap:20px}`
-    + `@media(min-width:700px){.grid{grid-template-columns:1fr 1fr}}`
-    + `a.yt{display:block;text-decoration:none;color:#c9e6c9}`
-    + `.th{position:relative;display:block;border-radius:10px;overflow:hidden;border:1px solid #1f5c2e;background:#000}`
-    + `.th img{width:100%;display:block;aspect-ratio:16/9;object-fit:cover}`
-    + `.du{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.8);color:#fff;font-size:12px;padding:2px 6px;border-radius:4px}`
-    + `.ti{display:block;color:#e6f5e6;font-size:15px;font-weight:600;margin:8px 0 2px;line-height:1.4}`
-    + `.me{display:block;color:#6a9a6a;font-size:12px}</style></head>`
-    + `<body><div class="wrap">${homeBar(selfBase, "")}`
-    + `<div class="grid">${cards || "<p>No results found.</p>"}</div>`
-    + `</div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script></body></html>`;
-  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
-}
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
@@ -454,6 +570,17 @@ function rewriteSearchHtml(bodyText, targetBase, url) {
 
 export default {
   async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+          "Access-Control-Allow-Headers": request.headers.get("Access-Control-Request-Headers") || "*",
+          "Access-Control-Max-Age": "86400",
+        },
+      });
+    }
     const url = new URL(request.url);
 
     const ytq = url.searchParams.get("ytq");
@@ -554,16 +681,29 @@ export default {
 
     // Same-origin fallback: relative subresources and API calls from an
     // already-proxied page (e.g. YouTube's /youtubei/*, /s/*, images) carry no
-    // ?url= of their own. Resolve them against the ?url= found in Referer,
-    // restricted to that same origin so this can't become an open relay.
+    // ?url= of their own. Resolve them against the ?url= found in Referer (or
+    // the prometheus_origin cookie if Referer lacks ?url=), restricted to that
+    // same origin so this can't become an open relay.
     if (!url.searchParams.has("url") && !url.searchParams.has("q") && url.pathname !== "/") {
       const ref = request.headers.get("Referer") || "";
       let refTarget = null;
+      let refBase = url.origin + "/";
       try {
         const refUrl = new URL(ref);
+        refBase = refUrl.origin + refUrl.pathname;
         const rt = refUrl.searchParams.get("url");
         if (rt) refTarget = new URL(rt);
       } catch (e) {}
+      if (!refTarget) {
+        const cookieHdr = request.headers.get("Cookie") || "";
+        const cm = cookieHdr.match(/(?:^|;\s*)prometheus_origin=([^;]+)/);
+        if (cm) {
+          try {
+            const co = new URL(decodeURIComponent(cm[1]));
+            if (co.protocol === "http:" || co.protocol === "https:") refTarget = co;
+          } catch (e) {}
+        }
+      }
       if (!refTarget) {
         return new Response("Not found. Open pages through ?url=<encoded-target>.", { status: 404 });
       }
@@ -582,11 +722,18 @@ export default {
         if (HOP_HEADERS.has(lk) || STRIP_REQ.has(lk) || lk === "cookie") continue;
         try { fwd.set(k, v); } catch (e) {}
       }
-      fwd.set("Referer", sub.origin + "/");
-      const refBase = new URL(ref).origin + new URL(ref).pathname;
+      fwd.set("Referer", refTarget.toString());
+      if (!["GET", "HEAD"].includes(request.method) || isYouTubeHost(sub.hostname)) {
+        fwd.set("Origin", sub.origin);
+      }
       let subUp;
       try {
-        subUp = await fetch(sub.toString(), { method: request.method, headers: fwd, redirect: "manual" });
+        subUp = await fetch(sub.toString(), {
+          method: request.method,
+          headers: fwd,
+          body: ["GET", "HEAD"].includes(request.method) ? undefined : request.body,
+          redirect: "manual",
+        });
       } catch (e) {
         return new Response("Upstream fetch failed.", { status: 502 });
       }
@@ -619,39 +766,20 @@ export default {
     if (target.protocol !== "http:" && target.protocol !== "https:") {
       return new Response("Only http(s) targets allowed.", { status: 400 });
     }
-    if (isYouTubeHome(target)) return youTubeHomePage(url);
-    if (isYouTubeSearch(target)) {
-      let sHtml = "";
-      try {
-        const ctrl = new AbortController();
-        const to = setTimeout(() => ctrl.abort(), 15000);
-        const sr = await fetch(target.toString(), {
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            "Accept-Language": "en-US,en;q=0.9",
-          },
-          signal: ctrl.signal,
-        });
-        clearTimeout(to);
-        if (sr.ok) sHtml = await sr.text();
-      } catch (e) {}
-      const sItems = sHtml ? extractYouTubeSearch(sHtml) : [];
-      if (sItems.length) return youTubeSearchPage(sItems, target.searchParams.get("search_query") || "", url);
-    }
-    // Full in-proxy watch page (title, player, description, Up Next).
-    // YouTube's own scripts can't run here (domain-locked captcha, absolute
-    // resources, starved APIs), so we render from its server-side data.
-    const ytVid = youTubeVideoId(target);
-    if (ytVid) return youTubeWatchPage(target, url, ytVid);
-
 
     const headers = new Headers();
     for (const [k, v] of request.headers) {
       const lk = k.toLowerCase();
-      if (HOP_HEADERS.has(lk) || STRIP_REQ.has(lk)) continue;
+      if (HOP_HEADERS.has(lk) || STRIP_REQ.has(lk) || lk === "cookie") continue;
       try { headers.set(k, v); } catch { /* skip bad headers */ }
     }
     headers.set("Referer", target.origin + "/");
+    if (!["GET", "HEAD"].includes(request.method) || isYouTubeHost(target.hostname)) {
+      headers.set("Origin", target.origin);
+    }
+    if (!headers.has("Accept-Language")) {
+      headers.set("Accept-Language", "en-US,en;q=0.9");
+    }
     headers.set("User-Agent", request.headers.get("User-Agent") || "Mozilla/5.0 PrometheusProxy/1.0");
 
     let upstream;
@@ -690,17 +818,25 @@ export default {
       if (target.hostname.includes("duckduckgo") && isDDGChallenge(bodyText)) {
         return challengeResponse(null, url.href, target.toString(), url.origin + url.pathname);
       }
-      const selfBase = url.origin + url.pathname;
-      const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
-      const dec = (enc) => decodeURIComponent(String(enc).replace(/\+/g, " "));
-      bodyText = bodyText.replace(/href="\/\/duckduckgo\.com\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
-      bodyText = bodyText.replace(/href="\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
-      bodyText = bodyText.replace(/href="(\/(html|lite)\/[^"]*)"/g, (m, p1) => { try { return `href="${toProxy(new URL(p1, target).toString())}"`; } catch (e) { return m; } });
+      if (isYouTubeHost(target.hostname)) {
+        bodyText = rewriteYouTubeHtml(bodyText, target, url);
+      } else {
+        const selfBase = url.origin + url.pathname;
+        const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
+        const dec = (enc) => decodeURIComponent(String(enc).replace(/\+/g, " "));
+        bodyText = bodyText.replace(/href="\/\/duckduckgo\.com\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
+        bodyText = bodyText.replace(/href="\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
+        bodyText = bodyText.replace(/href="(\/(html|lite)\/[^"]*)"/g, (m, p1) => { try { return `href="${toProxy(new URL(p1, target).toString())}"`; } catch (e) { return m; } });
+        const navPing = `<script>try{parent.postMessage({prometheus:"nav",home:false,url:${safeJsonForScript(target.toString())}},"*")}catch(e){}</script>`;
+        bodyText = /<\/body>/i.test(bodyText) ? bodyText.replace(/<\/body>/i, () => navPing + "</body>") : bodyText + navPing;
+      }
       const rwHeaders = new Headers();
       for (const kv of outHeaders) {
         if (kv[0].toLowerCase() === "content-length") continue;
         try { rwHeaders.append(kv[0], kv[1]); } catch (e) {}
       }
+      rwHeaders.set("Access-Control-Allow-Origin", "*");
+      rwHeaders.append("Set-Cookie", "prometheus_origin=" + encodeURIComponent(target.origin) + "; Path=/; SameSite=None; Secure");
       return new Response(bodyText, { status: upstream.status, headers: rwHeaders });
     }
     // No framing restrictions of our own; allow the Pages frontend to frame us.
