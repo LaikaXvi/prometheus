@@ -383,6 +383,25 @@ export default {
         const selfBase0 = url.origin + url.pathname;
         return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(asUrl(qq)), 302);
       }
+      if (url.searchParams.get("diag") === "1") {
+        const t = { page, brave: "skipped" };
+        if (env && env.BRAVE_KEY) {
+          try {
+            const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=12&offset=" + ((page - 1) * 12) + "&safesearch=moderate", { headers: { "Accept": "application/json", "X-Subscription-Token": env.BRAVE_KEY } });
+            t.brave = r.status;
+            if (r.ok) {
+              const j = await r.json();
+              t.braveCount = ((j && j.web && j.web.results) || []).length;
+              t.braveHasWeb = !!(j && j.web);
+            } else {
+              t.braveBody = (await r.text()).slice(0, 200);
+            }
+          } catch (e) { t.brave = "threw:" + (e && e.message); }
+        } else {
+          t.brave = "no-key";
+        }
+        return new Response(JSON.stringify(t), { status: 200, headers: { "content-type": "application/json" } });
+      }
       try {
         const hit = await caches.default.match(cacheKey);
         if (hit) return hit;
