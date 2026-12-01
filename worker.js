@@ -6,31 +6,9 @@
 //   3. wrangler deploy
 //   4. Copy the workers.dev URL into config.js as WORKER_URL on the Pages site.
 //
-// Security: lock ALLOWED_HOSTS to the domains you actually need.
-// Everything else gets a 403. No open relay.
-
-const ALLOWED_HOSTS = new Set([
-  "www.youtube.com",
-  "youtube.com",
-  "m.youtube.com",
-  "youtu.be",
-  "www.youtube-nocookie.com",
-  "i.ytimg.com",
-  "yt3.ggpht.com",
-  "googlevideo.com",
-  "duckduckgo.com",
-  "html.duckduckgo.com",
-  "api.search.brave.com",
-]);
-
-function hostAllowed(hostname) {
-  const h = hostname.toLowerCase();
-  if (ALLOWED_HOSTS.has(h)) return true;
-  for (const base of ALLOWED_HOSTS) {
-    if (h.endsWith("." + base)) return true;
-  }
-  return false;
-}
+// Open proxy mode: every http(s) host is accepted. Watch your Workers
+// usage dashboard: an open relay can burn through the free request quota
+// fast if someone else finds the URL. Re-add a host check any time.
 
 const HOP_HEADERS = new Set([
   "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -414,7 +392,7 @@ export default {
         const rt = refUrl.searchParams.get("url");
         if (rt) refTarget = new URL(rt);
       } catch (e) {}
-      if (!refTarget || !hostAllowed(refTarget.hostname)) {
+      if (!refTarget) {
         return new Response("Not found. Open pages through ?url=<encoded-target>.", { status: 404 });
       }
       let sub;
@@ -469,10 +447,6 @@ export default {
     if (target.protocol !== "http:" && target.protocol !== "https:") {
       return new Response("Only http(s) targets allowed.", { status: 400 });
     }
-    if (!hostAllowed(target.hostname)) {
-      return new Response("Host not allowlisted: " + target.hostname, { status: 403 });
-    }
-
     // Full in-proxy watch page (title, player, description, Up Next).
     // YouTube's own scripts can't run here (domain-locked captcha, absolute
     // resources, starved APIs), so we render from its server-side data.
