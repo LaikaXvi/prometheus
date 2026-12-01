@@ -14,6 +14,18 @@
     display: flex; gap: 8px; padding: 18px;
     max-width: 900px; margin: 0 auto;
   }
+  #q {
+    flex: 0 0 220px; padding: 12px 16px; font-size: 16px;
+    border: 2px solid #1f7a3d; border-radius: 6px;
+    background: #062b15; color: #c8f0d4;
+    outline: none;
+  }
+  #goq {
+    padding: 12px 18px; font-size: 16px; cursor: pointer;
+    background: #14522a; color: #fff;
+    border: none; border-radius: 6px;
+  }
+  #goq:hover { background: #1f7a3d; }
   #url {
     flex: 1; padding: 12px 16px; font-size: 16px;
     border: 2px solid #1f7a3d; border-radius: 6px;
@@ -41,6 +53,8 @@
 </head>
 <body>
   <div id="bar">
+    <input id="q" type="text" placeholder="Search DuckDuckGo..." autocomplete="off" spellcheck="false">
+    <button id="goq">Search</button>
     <input id="url" type="text" placeholder="Enter URL, e.g. https://www.youtube.com/watch?v=..." autocomplete="off" spellcheck="false">
     <button id="go">Go</button>
   </div>
@@ -50,6 +64,20 @@
   <script src="config.js"></script>
   <script>
     var input = document.getElementById('url');
+    var qinput = document.getElementById('q');
+    function goSearch() {
+      var qq = qinput.value.trim();
+      if (!qq) { showErr('Enter a search first.'); return; }
+      var base2 = (typeof WORKER_URL !== 'undefined' ? WORKER_URL : '').replace(/\/$/, '');
+      if (!base2 || base2.indexOf('REPLACE_ME') !== -1) {
+        showErr('No Worker configured yet.');
+        return;
+      }
+      err.style.display = 'none';
+      frame.src = base2 + '/?q=' + encodeURIComponent(qq);
+    }
+    document.getElementById('goq').addEventListener('click', goSearch);
+    qinput.addEventListener('keydown', function (e) { if (e.key === 'Enter') goSearch(); });
     var frame = document.getElementById('frame');
     var err = document.getElementById('err');
     function showErr(msg) { err.textContent = msg; err.style.display = 'block'; }
