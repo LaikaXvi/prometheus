@@ -42,74 +42,18 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-const qq = url.searchParams.get("q");
-    if (qq) {
-      const ddg = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq);
-      const selfBase0 = url.origin + url.pathname;
-      return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(ddg), 302);
-    }
-    if (url.pathname === "/" && !url.searchParams.has("url")) {
-      return new Response("Prometheus proxy alive. Use ?url=<encoded-target>.", {
-        headers: { "content-type": "text/plain" },
-      });
-    }
-
-// Prometheus proxy — Cloudflare Worker backend.
-//
-// Deploy:
-//   1. npm i -g wrangler && wrangler login
-//   2. wrangler init --yes  (or paste this file as src/index.js)
-//   3. wrangler deploy
-//   4. Copy the workers.dev URL into config.js as WORKER_URL on the Pages site.
-//
-// Security: lock ALLOWED_HOSTS to the domains you actually need.
-// Everything else gets a 403. No open relay.
-
-const ALLOWED_HOSTS = new Set([
-  "www.youtube.com",
-  "youtube.com",
-  "m.youtube.com",
-  "youtu.be",
-  "www.youtube-nocookie.com",
-  "i.ytimg.com",
-  "yt3.ggpht.com",
-  "googlevideo.com",
-  "duckduckgo.com",
-  "html.duckduckgo.com",
-]);
-
-function hostAllowed(hostname) {
-  const h = hostname.toLowerCase();
-  if (ALLOWED_HOSTS.has(h)) return true;
-  for (const base of ALLOWED_HOSTS) {
-    if (h.endsWith("." + base)) return true;
-  }
-  return false;
-}
-
-const HOP_HEADERS = new Set([
-  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-  "te", "trailers", "transfer-encoding", "upgrade",
-]);
-const STRIP_REQ = new Set(["host", "origin", "referer", "cf-connecting-ip", "x-forwarded-for", "x-forwarded-proto", "cf-ray", "cf-visitor"]);
-const STRIP_RES = new Set(["content-security-policy", "content-security-policy-report-only", "x-frame-options", "report-to", "nel"]);
-
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-
-    if (url.pathname === "/" && !url.searchParams.has("url")) {
-      return new Response("Prometheus proxy alive. Use ?url=<encoded-target>.", {
-        headers: { "content-type": "text/plain" },
-      });
-    }
-
     const qq = url.searchParams.get("q");
     if (qq) {
       const ddg = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq);
       const selfBase0 = url.origin + url.pathname;
       return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(ddg), 302);
     }
+    if (url.pathname === "/" && !url.searchParams.has("url")) {
+      return new Response("Prometheus proxy alive. Use ?url=<encoded-target>.", {
+        headers: { "content-type": "text/plain" },
+      });
+    }
+
     const targetRaw = url.searchParams.get("url") || "";
     let target;
     try {
