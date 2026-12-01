@@ -106,6 +106,67 @@ function renderMarginaliaResults(html, qq, url) {
   } catch (e) {}
   return res;
 }
+// YouTube watch pages can't be proxied raw: the player shell loads but its
+// /youtubei/* calls resolve against us and googlevideo stream URLs are
+// IP-locked to whoever fetched them. Instead render our own watch page with
+// the privacy-enhanced embed, which plays from the viewer's own IP.
+function youTubeVideoId(target) {
+  const h = target.hostname.toLowerCase();
+  if (h === "youtu.be") {
+    const id = target.pathname.split("/")[1] || "";
+    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  }
+  if (h === "youtube.com" || h === "www.youtube.com" || h === "m.youtube.com") {
+    const p = target.pathname;
+    if ((p === "/watch" || p === "/watch/") && target.searchParams.has("v")) {
+      const id = target.searchParams.get("v") || "";
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    for (const prefix of ["/shorts/", "/embed/", "/live/", "/v/"]) {
+      if (p.startsWith(prefix)) {
+        const id = p.slice(prefix.length).split("/")[0].split("?")[0];
+        return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+      }
+    }
+  }
+  return null;
+}
+async function youTubeWatchPage(target, url, vid) {
+  let title = "YouTube video " + vid, author = "";
+  try {
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), 8000);
+    const r = await fetch("https://www.youtube.com/oembed?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + vid) + "&format=json", {
+      headers: { "User-Agent": "Mozilla/5.0 PrometheusProxy/1.0" },
+      signal: ctrl.signal,
+    });
+    clearTimeout(to);
+    if (r.ok) {
+      const j = await r.json();
+      if (j && j.title) title = String(j.title).slice(0, 150);
+      if (j && j.author_name) author = String(j.author_name).slice(0, 100);
+    }
+  } catch (e) {}
+  const thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<meta property="og:image" content="${thumb}">`
+    + `<title>${escHtml(title)} - Prometheus</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
+    + `.wrap{max-width:860px;margin:0 auto}h1{color:#e6f5e6;font-size:18px;margin:0 0 4px}`
+    + `.by{color:#4ade80;font-size:13px;margin-bottom:16px}`
+    + `.player{position:relative;padding-top:56.25%;border-radius:12px;overflow:hidden;border:1px solid #1f5c2e;background:#000}`
+    + `.player iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}`
+    + `.row{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}`
+    + `a.btn{padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}`
+    + `a.out{border:1px solid #1f5c2e;color:#4ade80}</style></head>`
+    + `<body><div class="wrap"><h1>${escHtml(title)}</h1>`
+    + (author ? `<div class="by">${escHtml(author)}</div>` : "")
+    + `<div class="player"><iframe src="https://www.youtube-nocookie.com/embed/${vid}" allowfullscreen allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"></iframe></div>`
+    + `<div class="row"><a class="btn out" href="${escHtml(target.toString())}" target="_blank" rel="noopener">Open on YouTube</a></div>`
+    + `</div></body></html>`;
+  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+}
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
@@ -220,6 +281,9 @@ export default {
     if (!hostAllowed(target.hostname)) {
       return new Response("Host not allowlisted: " + target.hostname, { status: 403 });
     }
+
+    const ytVid = youTubeVideoId(target);
+    if (ytVid) return youTubeWatchPage(target, url, ytVid);
 
     const headers = new Headers();
     for (const [k, v] of request.headers) {
