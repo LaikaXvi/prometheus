@@ -38,6 +38,36 @@ const HOP_HEADERS = new Set([
 const STRIP_REQ = new Set(["host", "origin", "referer", "cf-connecting-ip", "x-forwarded-for", "x-forwarded-proto", "cf-ray", "cf-visitor"]);
 const STRIP_RES = new Set(["content-security-policy", "content-security-policy-report-only", "x-frame-options", "report-to", "nel"]);
 
+// A DDG bot-check ("anomaly" captcha) can never complete through the proxy:
+// its images/cookies/tokens belong to the Worker's egress session, so serve
+// our own interstitial instead of a broken captcha.
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+}
+function isDDGChallenge(html) {
+  return html.includes("anomaly-modal") || html.includes("anomaly.js");
+}
+function challengeResponse(query, tryHref, directHref) {
+  const q = query ? `<p>Query: <code>${escHtml(query)}</code></p>` : "";
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>Search flagged as automated</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}`
+    + `.card{max-width:560px;padding:32px;border:1px solid #1f5c2e;border-radius:12px;background:#0e160e}`
+    + `h1{color:#4ade80;font-size:20px;margin:0 0 12px}p{line-height:1.5;font-size:14px}`
+    + `code{background:#1a2b1a;padding:2px 6px;border-radius:4px;word-break:break-all}`
+    + `.row{display:flex;gap:12px;margin-top:20px;flex-wrap:wrap}`
+    + `a.btn{padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}`
+    + `a.go{background:#16a34a;color:#fff}a.out{border:1px solid #1f5c2e;color:#4ade80}</style></head>`
+    + `<body><div class="card"><h1>DuckDuckGo flagged this search as automated</h1>`
+    + `${q}<p>DuckDuckGo bot-checks traffic from shared proxy servers, and its picture challenge `
+    + `can&apos;t complete through one (the images and check-tokens belong to the proxy&apos;s session, not your browser). `
+    + `Your query is intact &mdash; retry it, or run it directly on DuckDuckGo:</p>`
+    + `<div class="row"><a class="btn go" href="${escHtml(tryHref)}">Try the search again</a>`
+    + `<a class="btn out" href="${escHtml(directHref)}" target="_blank" rel="noopener">Open on DuckDuckGo directly</a></div>`
+    + `</div></body></html>`;
+  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+}
 // Rewrite DDG search HTML so result links stay inside the proxy.
 function rewriteSearchHtml(bodyText, targetBase, url) {
   const selfBase = url.origin + url.pathname;
@@ -77,14 +107,21 @@ export default {
           try { abs = new URL(bloc, "https://html.duckduckgo.com").toString(); } catch { abs = bloc; }
           return Response.redirect(toProxy0(abs), ddgRes.status);
         }
-        if (ddgRes.status === 200) {
-          const ctype0 = (ddgRes.headers.get("content-type") || "").toLowerCase();
-          if (ctype0.includes("text/html")) {
-            return new Response(rewriteSearchHtml(await ddgRes.text(), "https://html.duckduckgo.com/html/", url), {
-              status: ddgRes.status,
+        const ctype0 = (ddgRes.headers.get("content-type") || "").toLowerCase();
+        if (ctype0.includes("text/html")) {
+          const html0 = await ddgRes.text();
+          if (isDDGChallenge(html0)) {
+            return challengeResponse(qq,
+              selfBase0 + "?q=" + encodeURIComponent(qq),
+              "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq));
+          }
+          if (ddgRes.status === 200) {
+            return new Response(rewriteSearchHtml(html0, "https://html.duckduckgo.com/html/", url), {
+              status: 200,
               headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" },
             });
           }
+        } else if (ddgRes.ok) {
           return new Response(ddgRes.body, { status: ddgRes.status, headers: { "Access-Control-Allow-Origin": "*" } });
         }
       } catch (e) { /* fall through to GET redirect */ }
@@ -153,6 +190,9 @@ export default {
     const ctype = (upstream.headers.get("content-type") || "").toLowerCase();
     if (ctype.includes("text/html")) {
       let bodyText = await upstream.text();
+      if (target.hostname.includes("duckduckgo") && isDDGChallenge(bodyText)) {
+        return challengeResponse(null, url.href, target.toString());
+      }
       const selfBase = url.origin + url.pathname;
       const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
       const dec = (enc) => decodeURIComponent(String(enc).replace(/\+/g, " "));
