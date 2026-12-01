@@ -334,6 +334,85 @@ function pagerHtml(selfBase, qq, page, hasMore, maxPage) {
   if (hasMore) h += link(page + 1, "Next &rarr;");
   return h + "</div>";
 }
+function isYouTubeHost(h) {
+  h = h.toLowerCase();
+  return h === "youtube.com" || h === "www.youtube.com" || h === "m.youtube.com" || h === "youtu.be";
+}
+function isYouTubeHome(target) {
+  return isYouTubeHost(target.hostname) && (target.pathname === "/" || target.pathname === "");
+}
+function isYouTubeSearch(target) {
+  return isYouTubeHost(target.hostname) && target.pathname === "/results" && target.searchParams.has("search_query");
+}
+function youTubeHomePage(url) {
+  const selfBase = url.origin + url.pathname;
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>YouTube - Prometheus</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
+    + chromeCss()
+    + `.wrap{max-width:640px;margin:0 auto}</style></head>`
+    + `<body><div class="wrap">${homeBar(selfBase, "")}`
+    + `<div style="text-align:center;padding:48px 0 0"><h1 style="color:#e6f5e6;font-size:34px;margin:0 0 6px">YouTube</h1>`
+    + `<p style="color:#6a9a6a;font-size:14px;margin:0 0 24px">Search videos, rendered inside the proxy.</p>`
+    + `<form action="${escHtml(selfBase)}" method="get"><div style="display:flex;gap:8px"><input name="ytq" value="" placeholder="Search YouTube" autocomplete="off" style="flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px"><button type="submit" style="padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px">Go</button></div></form>`
+    + `</div></div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script></body></html>`;
+  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+}
+function extractYouTubeSearch(html) {
+  const out = [];
+  const seen = new Set();
+  const re = /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/g;
+  let m;
+  const unq = (x) => { try { return JSON.parse('"' + x + '"'); } catch (e) { return x; } };
+  while ((m = re.exec(html)) && out.length < 20) {
+    const id = m[1];
+    if (seen.has(id)) continue;
+    const slice = html.slice(m.index, m.index + 2500);
+    const t = slice.match(/"title":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/);
+    const title = t ? unq(t[1]).slice(0, 120) : id;
+    let ch = "";
+    const lb = slice.match(/"longBylineText":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/) || slice.match(/"shortBylineText":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/);
+    if (lb) ch = unq(lb[1]).slice(0, 80);
+    let views = "";
+    const vc = slice.match(/"viewCountText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
+    if (vc) views = unq(vc[1]).slice(0, 60);
+    let dur = "";
+    const ln = slice.match(/"lengthText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
+    if (ln) dur = unq(ln[1]).slice(0, 20);
+    let thumb = "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg";
+    const th = slice.match(/"url":"(https:\/\/i\.ytimg\.com\/vi\/[^"]+)"/);
+    if (th) thumb = unq(th[1]);
+    seen.add(id);
+    out.push({ id, title, ch, views, dur, thumb });
+  }
+  return out;
+}
+function youTubeSearchPage(items, qq, url) {
+  const selfBase = url.origin + url.pathname;
+  const cards = items.map((it) =>
+    `<a class="yt" href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + it.id))}">`
+    + `<span class="th"><img loading="lazy" src="${escHtml(it.thumb)}"><span class="du">${escHtml(it.dur)}</span></span>`
+    + `<span class="ti">${escHtml(it.title)}</span>`
+    + `<span class="me">${escHtml([it.ch, it.views].filter(Boolean).join(" \u2022 "))}</span></a>`).join("");
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>${escHtml(qq)} - YouTube - Prometheus</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
+    + chromeCss()
+    + `.wrap{max-width:900px;margin:0 auto}.grid{display:grid;grid-template-columns:1fr;gap:20px}`
+    + `@media(min-width:700px){.grid{grid-template-columns:1fr 1fr}}`
+    + `a.yt{display:block;text-decoration:none;color:#c9e6c9}`
+    + `.th{position:relative;display:block;border-radius:10px;overflow:hidden;border:1px solid #1f5c2e;background:#000}`
+    + `.th img{width:100%;display:block;aspect-ratio:16/9;object-fit:cover}`
+    + `.du{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.8);color:#fff;font-size:12px;padding:2px 6px;border-radius:4px}`
+    + `.ti{display:block;color:#e6f5e6;font-size:15px;font-weight:600;margin:8px 0 2px;line-height:1.4}`
+    + `.me{display:block;color:#6a9a6a;font-size:12px}</style></head>`
+    + `<body><div class="wrap">${homeBar(selfBase, "")}`
+    + `<div class="grid">${cards || "<p>No results found.</p>"}</div>`
+    + `</div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script></body></html>`;
+  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+}
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
@@ -377,6 +456,11 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    const ytq = url.searchParams.get("ytq");
+    if (ytq && ytq.trim()) {
+      const selfYt = url.origin + url.pathname;
+      return Response.redirect(selfYt + "?url=" + encodeURIComponent("https://www.youtube.com/results?search_query=" + ytq.trim()), 302);
+    }
     const qq = url.searchParams.get("q");
     if (qq) {
       const page = Math.min(99, Math.max(1, parseInt(url.searchParams.get("p") || "1", 10) || 1));
@@ -534,6 +618,25 @@ export default {
     }
     if (target.protocol !== "http:" && target.protocol !== "https:") {
       return new Response("Only http(s) targets allowed.", { status: 400 });
+    }
+    if (isYouTubeHome(target)) return youTubeHomePage(url);
+    if (isYouTubeSearch(target)) {
+      let sHtml = "";
+      try {
+        const ctrl = new AbortController();
+        const to = setTimeout(() => ctrl.abort(), 15000);
+        const sr = await fetch(target.toString(), {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+          },
+          signal: ctrl.signal,
+        });
+        clearTimeout(to);
+        if (sr.ok) sHtml = await sr.text();
+      } catch (e) {}
+      const sItems = sHtml ? extractYouTubeSearch(sHtml) : [];
+      if (sItems.length) return youTubeSearchPage(sItems, target.searchParams.get("search_query") || "", url);
     }
     // Full in-proxy watch page (title, player, description, Up Next).
     // YouTube's own scripts can't run here (domain-locked captcha, absolute
