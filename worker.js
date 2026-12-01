@@ -88,15 +88,15 @@ function extractMarginaliaItems(html) {
   }
   return items;
 }
-function renderWebResults(items, qq, url, source, page, hasMore, maxPage) {
+function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force) {
   items = (items || []).filter((it) => it && /^https?:\/\//.test(it.url)).slice(0, 12);
-  if (!items.length) return null;
-  page = Math.min(20, Math.max(1, page | 0 || 1));
+  if (!items.length && !force) return null;
+  page = Math.min(99, Math.max(1, page | 0 || 1));
   const selfBase = url.origin + url.pathname;
-  const cards = items.map((it, i) =>
+  const cards = items.length ? items.map((it, i) =>
     `<div class="r"><div class="n">${i + 1}</div><div><a class="t" href="${escHtml(selfBase + "?url=" + encodeURIComponent(it.url))}">${escHtml(it.title)}</a>`
     + `<div class="u">${escHtml(it.url.length > 80 ? it.url.slice(0, 80) + "\u2026" : it.url)}</div>`
-    + (it.desc ? `<div class="d">${escHtml(it.desc)}</div>` : "") + `</div></div>`).join("");
+    + (it.desc ? `<div class="d">${escHtml(it.desc)}</div>` : "") + `</div></div>`).join("") : '<p class="none">No more results on this page. Head back with Prev.</p>';
   const pageHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>${escHtml(qq)} - Prometheus Search</title>`
@@ -109,7 +109,7 @@ function renderWebResults(items, qq, url, source, page, hasMore, maxPage) {
     + `.src{margin-top:28px;font-size:12px;color:#2f7a3f}`
     + `.pager{display:flex;gap:8px;justify-content:center;margin:28px 0 8px;flex-wrap:wrap}`
     + `.pg{padding:8px 14px;border:1px solid #1f5c2e;border-radius:8px;color:#4ade80;text-decoration:none;font-size:14px}`
-    + `.pg.cur{background:#16a34a;color:#fff;border-color:#16a34a}</style></head>`
+    + `.pg.cur{background:#16a34a;color:#fff;border-color:#16a34a}.none{color:#6a9a6a;font-size:14px}.gap{color:#2f7a3f;padding:8px 2px}</style></head>`
     + `<body><div class="wrap"><div id="rhero">${heroHtml(selfBase, qq, true)}</div><script>try{if(window.self!==window.top){document.getElementById('rhero').style.display='none'}}catch(e){}</script>`
     + cards
     + pagerHtml(selfBase, qq, page, !!hasMore, maxPage)
@@ -323,14 +323,15 @@ function homeBar(selfBase, queryValue) {
     + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(queryValue || "")}" autocomplete="off"><button type="submit">Go</button></form></div>`;
 }
 function pagerHtml(selfBase, qq, page, hasMore, maxPage) {
-  maxPage = Math.max(1, maxPage | 0 || 20);
+  maxPage = Math.max(1, maxPage | 0 || 99);
   const link = (p, label, cls) => `<a class="pg${cls ? " " + cls : ""}" href="${escHtml(selfBase + "?q=" + encodeURIComponent(qq) + (p > 1 ? "&p=" + p : ""))}">${label}</a>`;
-  const lo = Math.max(1, Math.min(page - 2, maxPage));
-  const hi = Math.min(hasMore ? page + 2 : page, maxPage);
+  const lo = Math.max(1, page - 2);
+  const hi = hasMore ? page + 2 : page;
   let h = '<div class="pager">';
   if (page > 1) h += link(page - 1, "&larr; Prev");
-  for (let p = lo; p <= hi; p++) h += link(p, String(p), p === page ? "cur" : "");
-  if (hasMore && page < maxPage) h += link(page + 1, "Next &rarr;");
+  if (lo > 1) h += link(1, "1") + '<span class="gap">&hellip;</span>';
+  for (let p = lo; p <= hi && p <= maxPage; p++) h += link(p, String(p), p === page ? "cur" : "");
+  if (hasMore) h += link(page + 1, "Next &rarr;");
   return h + "</div>";
 }
 function escHtml(s) {
@@ -378,7 +379,7 @@ export default {
 
     const qq = url.searchParams.get("q");
     if (qq) {
-      const page = Math.min(20, Math.max(1, parseInt(url.searchParams.get("p") || "1", 10) || 1));
+      const page = Math.min(99, Math.max(1, parseInt(url.searchParams.get("p") || "1", 10) || 1));
       const cacheKey = new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq) + "&p=" + page);
       if (looksLikeUrl(qq)) {
         const selfBase0 = url.origin + url.pathname;
@@ -391,16 +392,22 @@ export default {
       try {
         if (env && env.BRAVE_KEY) {
           const bres = page <= 2 ? await braveSearch(qq, url, env, page) : null;
-          if (bres && bres.items.length) return renderWebResults(bres.items.slice(0, 9), qq, url, "Brave", page, bres.hasMore, 2);
+          if (bres && bres.items.length) return renderWebResults(bres.items.slice(0, 9), qq, url, "Brave", page, true, 99);
         }
       } catch (e) { /* fall through to Marginalia */ }
       try {
         const mres = await marginaliaSearch(qq, url, page);
         if (mres && mres.items.length) {
-          const rendered = renderWebResults(mres.items.slice(0, 12), qq, url, "Marginalia", page, mres.hasMore, 20);
+          const rendered = renderWebResults(mres.items.slice(0, 12), qq, url, "Marginalia", page, true, 99);
           if (rendered) return rendered;
         }
       } catch (e) { /* fall through to DDG */ }
+      // Page 2+ can't use DDG (no paging there): if the paged backends came
+      // up empty, say so honestly instead of looping page 1 or walling.
+      if (page > 1) {
+        const end = renderWebResults([], qq, url, "web", page, false, 99, true);
+        if (end) return end;
+      }
       // Server-side search: POST the query to DDG and return rewritten HTML
       // directly. GETs to /html/ 522 from Workers egress far more often than POSTs.
       const selfBase0 = url.origin + url.pathname;
