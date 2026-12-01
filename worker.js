@@ -96,15 +96,13 @@ function renderWebResults(items, qq, url, source) {
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>${escHtml(qq)} - Prometheus Search</title>`
     + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
-    + `.wrap{max-width:720px;margin:0 auto}h1{color:#4ade80;font-size:20px}`
-    + `form{display:flex;gap:8px;margin:16px 0 24px}input{flex:1;padding:10px 14px;border-radius:8px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:15px}`
-    + `button{padding:10px 20px;border-radius:8px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer}`
+    + chromeCss()
+    + `.wrap{max-width:720px;margin:0 auto}`
     + `.r{display:flex;gap:12px;margin-bottom:20px}.n{color:#2f7a3f;font-weight:700}`
     + `a.t{color:#7dd3a8;font-size:16px;font-weight:600;text-decoration:none}a.t:hover{text-decoration:underline}`
     + `.u{color:#4ade80;font-size:12px;margin:2px 0;word-break:break-all}.d{font-size:13px;line-height:1.5;color:#a9cfa9}`
     + `.src{margin-top:28px;font-size:12px;color:#2f7a3f}</style></head>`
-    + `<body><div class="wrap"><h1>Prometheus Search</h1>`
-    + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(qq)}"><button type="submit">Go</button></form>`
+    + `<body><div class="wrap">${homeBar(selfBase, qq)}`
     + cards
     + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div>`
     + `</div></body></html>`;
@@ -254,8 +252,9 @@ async function youTubeWatchPage(target, url, vid) {
     + `.up{display:flex;gap:10px;margin-bottom:12px;text-decoration:none;color:#c9e6c9}`
     + `.up img{width:150px;border-radius:8px}.up span{font-size:13px;line-height:1.4}`
     + `.up:hover span{text-decoration:underline}h2{color:#4ade80;font-size:15px;margin:0 0 12px}`
-    + `.row{margin-top:16px}</style></head>`
-    + `<body><div class="wrap"><div class="main"><div>`
+    + `.row{margin-top:16px}`
+    + chromeCss() + `</style></head>`
+    + `<body><div class="wrap">${homeBar(url.origin + url.pathname, "")}<div class="main"><div>`
     + `<div class="player"><iframe src="https://www.youtube-nocookie.com/embed/${vid}" allowfullscreen allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"></iframe></div>`
     + `<h1>${escHtml(title)}</h1>`
     + (author ? `<div class="by">${escHtml(author)}</div>` : "")
@@ -270,25 +269,38 @@ async function youTubeWatchPage(target, url, vid) {
     + `</div></div></div></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
 }
+// Shared page chrome: every worker-rendered page gets the same header with
+// a home button and the same search box, so navigation never strands you.
+function chromeCss() {
+  return `.phead{display:flex;gap:10px;align-items:center;margin-bottom:20px;flex-wrap:wrap}`
+    + `.phead a.home{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:10px;border:1px solid #1f5c2e;background:#0e160e;color:#4ade80;text-decoration:none;font-size:20px;flex:none}`
+    + `.phead form{display:flex;gap:8px;flex:1;min-width:200px;margin:0}`
+    + `.phead input{flex:1;padding:10px 14px;border-radius:10px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:15px;background:#0e160e}`
+    + `.phead button{padding:10px 20px;border-radius:10px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:14px}`;
+}
+function homeBar(selfBase, queryValue) {
+  return `<div class="phead"><a class="home" href="${escHtml(selfBase + "/")}" title="Prometheus home">&#8962;</a>`
+    + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(queryValue || "")}" placeholder="Search the web" autocomplete="off"><button type="submit">Go</button></form></div>`;
+}
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
 function isDDGChallenge(html) {
   return html.includes("anomaly-modal") || html.includes("anomaly.js");
 }
-function challengeResponse(query, tryHref, directHref) {
+function challengeResponse(query, tryHref, directHref, selfBase) {
   const q = query ? `<p>Query: <code>${escHtml(query)}</code></p>` : "";
   const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>Search flagged as automated</title>`
-    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:flex-start;flex-direction:column;padding:24px 12px}`
     + `.card{max-width:560px;padding:32px;border:1px solid #1f5c2e;border-radius:12px;background:#0e160e}`
     + `h1{color:#4ade80;font-size:20px;margin:0 0 12px}p{line-height:1.5;font-size:14px}`
     + `code{background:#1a2b1a;padding:2px 6px;border-radius:4px;word-break:break-all}`
     + `.row{display:flex;gap:12px;margin-top:20px;flex-wrap:wrap}`
     + `a.btn{padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}`
     + `a.go{background:#16a34a;color:#fff}a.out{border:1px solid #1f5c2e;color:#4ade80}</style></head>`
-    + `<body><div class="card"><h1>DuckDuckGo flagged this search as automated</h1>`
+    + `<body><div style="width:100%;max-width:560px">${homeBar(selfBase, query || "")}</div><div class="card"><h1>DuckDuckGo flagged this search as automated</h1>`
     + `${q}<p>DuckDuckGo bot-checks traffic from shared proxy servers, and its picture challenge `
     + `can&apos;t complete through one (the images and check-tokens belong to the proxy&apos;s session, not your browser). `
     + `Your query is intact &mdash; retry it, or run it directly on DuckDuckGo:</p>`
@@ -359,7 +371,8 @@ export default {
           if (isDDGChallenge(html0)) {
             return challengeResponse(qq,
               selfBase0 + "?q=" + encodeURIComponent(qq),
-              "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq));
+              "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq),
+              selfBase0);
           }
           if (ddgRes.status === 200) {
             return new Response(rewriteSearchHtml(html0, "https://html.duckduckgo.com/html/", url), {
@@ -497,7 +510,7 @@ export default {
     if (ctype.includes("text/html")) {
       let bodyText = await upstream.text();
       if (target.hostname.includes("duckduckgo") && isDDGChallenge(bodyText)) {
-        return challengeResponse(null, url.href, target.toString());
+        return challengeResponse(null, url.href, target.toString(), url.origin + url.pathname);
       }
       const selfBase = url.origin + url.pathname;
       const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
