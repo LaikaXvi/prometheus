@@ -30,7 +30,7 @@ async function braveSearch(qq, url, env, page) {
   const ctrl = new AbortController();
   const to = setTimeout(() => ctrl.abort(), 12000);
   try {
-    const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=12&offset=" + ((page - 1) * 12) + "&safesearch=moderate&text_decorations=false&result_filter=web", {
+    const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=9&offset=" + ((page - 1) * 9) + "&safesearch=moderate&text_decorations=false&result_filter=web", {
       headers: { "Accept": "application/json", "X-Subscription-Token": env.BRAVE_KEY },
       signal: ctrl.signal,
     });
@@ -43,7 +43,7 @@ async function braveSearch(qq, url, env, page) {
       desc: String(x.description || "").slice(0, 300),
     }));
     if (!items.length) return null;
-    return { items, hasMore: raw.length >= 12 };
+    return { items, hasMore: raw.length >= 9 };
   } catch (e) {
     return null;
   } finally {
@@ -88,7 +88,7 @@ function extractMarginaliaItems(html) {
   }
   return items;
 }
-function renderWebResults(items, qq, url, source, page, hasMore) {
+function renderWebResults(items, qq, url, source, page, hasMore, maxPage) {
   items = (items || []).filter((it) => it && /^https?:\/\//.test(it.url)).slice(0, 12);
   if (!items.length) return null;
   page = Math.min(20, Math.max(1, page | 0 || 1));
@@ -112,7 +112,7 @@ function renderWebResults(items, qq, url, source, page, hasMore) {
     + `.pg.cur{background:#16a34a;color:#fff;border-color:#16a34a}</style></head>`
     + `<body><div class="wrap"><div id="rhero">${heroHtml(selfBase, qq, true)}</div><script>try{if(window.self!==window.top){document.getElementById('rhero').style.display='none'}}catch(e){}</script>`
     + cards
-    + pagerHtml(selfBase, qq, page, !!hasMore)
+    + pagerHtml(selfBase, qq, page, !!hasMore, maxPage)
     + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script>`
     + `</div></body></html>`;
   const res = new Response(pageHtml, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
@@ -322,14 +322,15 @@ function homeBar(selfBase, queryValue) {
   return `<div class="phead"><a class="brand" href="${escHtml(home)}" title="Prometheus home">PROMETHEUS</a>`
     + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(queryValue || "")}" autocomplete="off"><button type="submit">Go</button></form></div>`;
 }
-function pagerHtml(selfBase, qq, page, hasMore) {
+function pagerHtml(selfBase, qq, page, hasMore, maxPage) {
+  maxPage = Math.max(1, maxPage | 0 || 20);
   const link = (p, label, cls) => `<a class="pg${cls ? " " + cls : ""}" href="${escHtml(selfBase + "?q=" + encodeURIComponent(qq) + (p > 1 ? "&p=" + p : ""))}">${label}</a>`;
-  const lo = Math.max(1, page - 2);
-  const hi = hasMore ? page + 2 : page;
+  const lo = Math.max(1, Math.min(page - 2, maxPage));
+  const hi = Math.min(hasMore ? page + 2 : page, maxPage);
   let h = '<div class="pager">';
   if (page > 1) h += link(page - 1, "&larr; Prev");
   for (let p = lo; p <= hi; p++) h += link(p, String(p), p === page ? "cur" : "");
-  if (hasMore) h += link(page + 1, "Next &rarr;");
+  if (hasMore && page < maxPage) h += link(page + 1, "Next &rarr;");
   return h + "</div>";
 }
 function escHtml(s) {
@@ -383,39 +384,20 @@ export default {
         const selfBase0 = url.origin + url.pathname;
         return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(asUrl(qq)), 302);
       }
-      if (url.searchParams.get("diag") === "1") {
-        const t = { page, brave: "skipped" };
-        if (env && env.BRAVE_KEY) {
-          try {
-            const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=12&offset=" + ((page - 1) * 12) + "&safesearch=moderate", { headers: { "Accept": "application/json", "X-Subscription-Token": env.BRAVE_KEY } });
-            t.brave = r.status;
-            if (r.ok) {
-              const j = await r.json();
-              t.braveCount = ((j && j.web && j.web.results) || []).length;
-              t.braveHasWeb = !!(j && j.web);
-            } else {
-              t.braveBody = (await r.text()).slice(0, 600);
-            }
-          } catch (e) { t.brave = "threw:" + (e && e.message); }
-        } else {
-          t.brave = "no-key";
-        }
-        return new Response(JSON.stringify(t), { status: 200, headers: { "content-type": "application/json" } });
-      }
       try {
         const hit = await caches.default.match(cacheKey);
         if (hit) return hit;
       } catch (e) {}
       try {
         if (env && env.BRAVE_KEY) {
-          const bres = await braveSearch(qq, url, env, page);
-          if (bres && bres.items.length) return renderWebResults(bres.items.slice(0, 12), qq, url, "Brave", page, bres.hasMore);
+          const bres = page <= 2 ? await braveSearch(qq, url, env, page) : null;
+          if (bres && bres.items.length) return renderWebResults(bres.items.slice(0, 9), qq, url, "Brave", page, bres.hasMore, 2);
         }
       } catch (e) { /* fall through to Marginalia */ }
       try {
         const mres = await marginaliaSearch(qq, url, page);
         if (mres && mres.items.length) {
-          const rendered = renderWebResults(mres.items.slice(0, 12), qq, url, "Marginalia", page, mres.hasMore);
+          const rendered = renderWebResults(mres.items.slice(0, 12), qq, url, "Marginalia", page, mres.hasMore, 20);
           if (rendered) return rendered;
         }
       } catch (e) { /* fall through to DDG */ }
