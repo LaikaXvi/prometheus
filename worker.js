@@ -41,6 +41,71 @@ const STRIP_RES = new Set(["content-security-policy", "content-security-policy-r
 // A DDG bot-check ("anomaly" captcha) can never complete through the proxy:
 // its images/cookies/tokens belong to the Worker's egress session, so serve
 // our own interstitial instead of a broken captcha.
+// Marginalia (old text UI) answers plain GETs with no captcha — only a ~2s
+// politeness wait redeemed via an sst token. Server-side flow: wait page ->
+// sleep -> redeem -> parse result cards -> render our own results page so
+// everything stays inside the proxy.
+const MARGINALIA_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+async function marginaliaSearch(qq, url) {
+  const M = "https://old-search.marginalia.nu";
+  const qe = encodeURIComponent(qq);
+  const h = { "User-Agent": MARGINALIA_UA, "Accept": "text/html", "Accept-Language": "en-US,en;q=0.9" };
+  const r1 = await fetch(M + "/search?query=" + qe, { headers: h });
+  if (!r1.ok) return null;
+  const w = await r1.text();
+  if (!w.includes("sst=") && w.includes("search-result")) return renderMarginaliaResults(w, qq, url);
+  const m = w.match(/sst=(S-[\w-]+)/);
+  if (!m) return null;
+  await new Promise((res) => setTimeout(res, 2200));
+  const r2 = await fetch(M + "/search?query=" + qe + "&sst=" + m[1], {
+    headers: { ...h, "Referer": M + "/search?query=" + qe },
+  });
+  if (!r2.ok) return null;
+  const html = await r2.text();
+  if (!html.includes("search-result")) return null;
+  return renderMarginaliaResults(html, qq, url);
+}
+function renderMarginaliaResults(html, qq, url) {
+  const strip = (x) => x.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+  const items = [];
+  const blocks = [...html.matchAll(/<section[^>]*class="card search-result"[^>]*>([\s\S]*?)<\/section>/g)];
+  for (const b of blocks.slice(0, 12)) {
+    const u = b[1].match(/<a[^>]+class="title"[^>]+href="([^"]+)"/);
+    if (!u || !/^https?:\/\//.test(u[1])) continue;
+    const t = b[1].match(/<a[^>]+class="title"[^>]*>([\s\S]*?)<\/a>/);
+    const d = b[1].match(/<p class="description">([\s\S]*?)<\/p>/);
+    items.push({ url: u[1], title: t ? strip(t[1]).slice(0, 150) || u[1] : u[1], desc: d ? strip(d[1]).slice(0, 300) : "" });
+    if (items.length >= 12) break;
+  }
+  if (!items.length) return null;
+  const selfBase = url.origin + url.pathname;
+  const cards = items.map((it, i) =>
+    `<div class="r"><div class="n">${i + 1}</div><div><a class="t" href="${escHtml(it.url)}" target="_blank" rel="noopener">${escHtml(it.title)}</a>`
+    + `<div class="u">${escHtml(it.url.length > 80 ? it.url.slice(0, 80) + "\u2026" : it.url)}</div>`
+    + (it.desc ? `<div class="d">${escHtml(it.desc)}</div>` : "") + `</div></div>`).join("");
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>${escHtml(qq)} - Prometheus Search</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
+    + `.wrap{max-width:720px;margin:0 auto}h1{color:#4ade80;font-size:20px}`
+    + `form{display:flex;gap:8px;margin:16px 0 24px}input{flex:1;padding:10px 14px;border-radius:8px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:15px}`
+    + `button{padding:10px 20px;border-radius:8px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer}`
+    + `.r{display:flex;gap:12px;margin-bottom:20px}.n{color:#2f7a3f;font-weight:700}`
+    + `a.t{color:#7dd3a8;font-size:16px;font-weight:600;text-decoration:none}a.t:hover{text-decoration:underline}`
+    + `.u{color:#4ade80;font-size:12px;margin:2px 0;word-break:break-all}.d{font-size:13px;line-height:1.5;color:#a9cfa9}`
+    + `.src{margin-top:28px;font-size:12px;color:#2f7a3f}</style></head>`
+    + `<body><div class="wrap"><h1>Prometheus Search</h1>`
+    + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(qq)}"><button type="submit">Go</button></form>`
+    + cards
+    + `<div class="src">Results via Marginalia, rendered inside the proxy. Result links open directly.</div>`
+    + `</div></body></html>`;
+  const res = new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+  try {
+    const cache = caches.default;
+    cache.put(new Request(selfBase + "?q=" + encodeURIComponent(qq)), res.clone()).catch(() => {});
+  } catch (e) {}
+  return res;
+}
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
@@ -86,6 +151,14 @@ export default {
 
     const qq = url.searchParams.get("q");
     if (qq) {
+      try {
+        const hit = await caches.default.match(new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq)));
+        if (hit) return hit;
+      } catch (e) {}
+      try {
+        const mres = await marginaliaSearch(qq, url);
+        if (mres) return mres;
+      } catch (e) { /* fall through to DDG */ }
       // Server-side search: POST the query to DDG and return rewritten HTML
       // directly. GETs to /html/ 522 from Workers egress far more often than POSTs.
       const selfBase0 = url.origin + url.pathname;
