@@ -394,7 +394,7 @@ export default {
               t.braveCount = ((j && j.web && j.web.results) || []).length;
               t.braveHasWeb = !!(j && j.web);
             } else {
-              t.braveBody = (await r.text()).slice(0, 200);
+              t.braveBody = (await r.text()).slice(0, 600);
             }
           } catch (e) { t.brave = "threw:" + (e && e.message); }
         } else {
