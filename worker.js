@@ -18,6 +18,8 @@ const ALLOWED_HOSTS = new Set([
   "i.ytimg.com",
   "yt3.ggpht.com",
   "googlevideo.com",
+  "duckduckgo.com",
+  "html.duckduckgo.com",
 ]);
 
 function hostAllowed(hostname) {
@@ -46,6 +48,12 @@ export default {
       });
     }
 
+    const qq = url.searchParams.get("q");
+    if (qq) {
+      const ddg = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq);
+      const selfBase0 = url.origin + url.pathname;
+      return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(ddg), 302);
+    }
     const targetRaw = url.searchParams.get("url") || "";
     let target;
     try {
@@ -98,6 +106,22 @@ export default {
       if (HOP_HEADERS.has(lk) || STRIP_RES.has(lk)) continue;
       if (lk === "set-cookie") continue; // do not leak upstream cookies
       try { outHeaders.append(k, v); } catch { /* skip */ }
+    }
+    const ctype = (upstream.headers.get("content-type") || "").toLowerCase();
+    if (ctype.includes("text/html")) {
+      let bodyText = await upstream.text();
+      const selfBase = url.origin + url.pathname;
+      const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
+      const dec = (enc) => decodeURIComponent(String(enc).replace(/\+/g, " "));
+      bodyText = bodyText.replace(/href="\/\/duckduckgo\.com\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return \`href="${toProxy(dec(enc))}"\`; } catch (e) { return m; } });
+      bodyText = bodyText.replace(/href="\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return \`href="${toProxy(dec(enc))}"\`; } catch (e) { return m; } });
+      bodyText = bodyText.replace(/href="(\/(html|lite)\/[^"]*)"/g, (m, p1) => { try { return \`href="${toProxy(new URL(p1, target).toString())}"\`; } catch (e) { return m; } });
+      const rwHeaders = new Headers();
+      for (const kv of outHeaders) {
+        if (kv[0].toLowerCase() === "content-length") continue;
+        try { rwHeaders.append(kv[0], kv[1]); } catch (e) {}
+      }
+      return new Response(bodyText, { status: upstream.status, headers: rwHeaders });
     }
     // No framing restrictions of our own; allow the Pages frontend to frame us.
     outHeaders.set("Access-Control-Allow-Origin", "*");
