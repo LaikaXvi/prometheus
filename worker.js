@@ -104,7 +104,7 @@ function renderWebResults(items, qq, url, source) {
     + `.src{margin-top:28px;font-size:12px;color:#2f7a3f}</style></head>`
     + `<body><div class="wrap">${heroHtml(selfBase, qq, true)}`
     + cards
-    + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div>`
+    + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script>`
     + `</div></body></html>`;
   const res = new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   try {
@@ -265,7 +265,7 @@ async function youTubeWatchPage(target, url, vid) {
       : `<div class="lic std">${license === "standard-explicit" ? "Standard YouTube License" : "Standard YouTube License (assumed &mdash; no CC mark found)"} &mdash; reuse requires the owner&apos;s permission.</div>`)
     + (desc ? `<div class="desc">${escHtml(desc)}</div>` : "")
     + `</div><div><h2>Up next</h2>${upNext || "<p>Related videos unavailable.</p>"}`
-    + `<div class="row"><a style="color:#4ade80" href="${escHtml(target.toString())}" target="_blank" rel="noopener">Open on YouTube</a></div>`
+    + `<div class="row"><a style="color:#4ade80" href="${escHtml(target.toString())}" target="_blank" rel="noopener">Open on YouTube</a></div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script>`
     + `</div></div></div></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
 }
@@ -336,7 +336,7 @@ function challengeResponse(query, tryHref, directHref, selfBase) {
     + `can&apos;t complete through one (the images and check-tokens belong to the proxy&apos;s session, not your browser). `
     + `Your query is intact &mdash; retry it, or run it directly on DuckDuckGo:</p>`
     + `<div class="row"><a class="btn go" href="${escHtml(tryHref)}">Try the search again</a>`
-    + `<a class="btn out" href="${escHtml(directHref)}" target="_blank" rel="noopener">Open on DuckDuckGo directly</a></div>`
+    + `<a class="btn out" href="${escHtml(directHref)}" target="_blank" rel="noopener">Open on DuckDuckGo directly</a></div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script>`
     + `</div></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
 }
@@ -433,7 +433,7 @@ export default {
         + `.herowrap{margin:auto 0}`
         + `.alive{font-size:12px;color:#2f7a3f;text-align:center;padding:12px}</style></head>`
         + `<body><div class="wrap"><div class="herowrap">${heroHtml(selfHome, "", false)}</div>`
-        + `<div class="alive">Prometheus proxy alive.</div>`
+        + `<div class="alive">Prometheus proxy alive.</div><script>try{parent.postMessage({prometheus:"nav",home:true},"*")}catch(e){}</script>`
         + `</div></body></html>`;
       return new Response(home, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
     }
