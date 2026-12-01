@@ -30,10 +30,7 @@
   }
   #go:hover { background: #22c55e; }
   body.home #bar, body.home #hint { display: none; }
-  #hint {
-    max-width: 860px; margin: 0 auto; padding: 8px 18px 12px; width: 100%;
-    box-sizing: border-box; color: #2f7a3f; font-size: 12px;
-  }
+
   #err {
     display: none; max-width: 860px; margin: 0 auto 12px; padding: 10px 14px; width: calc(100% - 36px);
     box-sizing: border-box; background: #221014; color: #e0a0a0;
@@ -45,10 +42,10 @@
 <body>
   <div id="bar">
     <a id="brand" href="#" title="Prometheus home">PROMETHEUS</a>
-    <input id="box" type="text" placeholder="Search, or paste a URL to open it" autocomplete="off" spellcheck="false">
+    <input id="box" type="text"  autocomplete="off" spellcheck="false">
     <button id="go">Go</button>
   </div>
-  <div id="hint">One box: plaintext searches, URLs open inside the proxy. Powered by your Cloudflare Worker.</div>
+
   <div id="err"></div>
   <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" title="Prometheus"></iframe>
   <script src="config.js"></script>
