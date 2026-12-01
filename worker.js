@@ -113,9 +113,9 @@ export default {
       const selfBase = url.origin + url.pathname;
       const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
       const dec = (enc) => decodeURIComponent(String(enc).replace(/\+/g, " "));
-      bodyText = bodyText.replace(/href="\/\/duckduckgo\.com\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return \`href="${toProxy(dec(enc))}"\`; } catch (e) { return m; } });
-      bodyText = bodyText.replace(/href="\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return \`href="${toProxy(dec(enc))}"\`; } catch (e) { return m; } });
-      bodyText = bodyText.replace(/href="(\/(html|lite)\/[^"]*)"/g, (m, p1) => { try { return \`href="${toProxy(new URL(p1, target).toString())}"\`; } catch (e) { return m; } });
+      bodyText = bodyText.replace(/href="\/\/duckduckgo\.com\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
+      bodyText = bodyText.replace(/href="\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
+      bodyText = bodyText.replace(/href="(\/(html|lite)\/[^"]*)"/g, (m, p1) => { try { return `href="${toProxy(new URL(p1, target).toString())}"`; } catch (e) { return m; } });
       const rwHeaders = new Headers();
       for (const kv of outHeaders) {
         if (kv[0].toLowerCase() === "content-length") continue;
