@@ -45,6 +45,32 @@ const STRIP_RES = new Set(["content-security-policy", "content-security-policy-r
 // politeness wait redeemed via an sst token. Server-side flow: wait page ->
 // sleep -> redeem -> parse result cards -> render our own results page so
 // everything stays inside the proxy.
+// Brave Search API: official JSON, own index, no scraping or bot-walls.
+// Needs a free API key stored as a Worker secret named BRAVE_KEY.
+async function braveSearch(qq, url, env) {
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=12&safesearch=moderate&text_decorations=false&result_filter=web", {
+      headers: { "Accept": "application/json", "X-Subscription-Token": env.BRAVE_KEY },
+      signal: ctrl.signal,
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const raw = (j && j.web && Array.isArray(j.web.results)) ? j.web.results : [];
+    const items = raw.filter((x) => x && typeof x.url === "string").map((x) => ({
+      url: x.url,
+      title: String(x.title || x.url).slice(0, 150),
+      desc: String(x.description || "").slice(0, 300),
+    }));
+    if (!items.length) return null;
+    return renderWebResults(items, qq, url, "Brave");
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(to);
+  }
+}
 const MARGINALIA_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 async function marginaliaSearch(qq, url) {
   const M = "https://old-search.marginalia.nu";
@@ -53,7 +79,7 @@ async function marginaliaSearch(qq, url) {
   const r1 = await fetch(M + "/search?query=" + qe, { headers: h });
   if (!r1.ok) return null;
   const w = await r1.text();
-  if (!w.includes("sst=") && w.includes("search-result")) return renderMarginaliaResults(w, qq, url);
+  if (!w.includes("sst=") && w.includes("search-result")) return extractMarginaliaItems(w);
   const m = w.match(/sst=(S-[\w-]+)/);
   if (!m) return null;
   await new Promise((res) => setTimeout(res, 2200));
@@ -63,9 +89,9 @@ async function marginaliaSearch(qq, url) {
   if (!r2.ok) return null;
   const html = await r2.text();
   if (!html.includes("search-result")) return null;
-  return renderMarginaliaResults(html, qq, url);
+  return extractMarginaliaItems(html);
 }
-function renderMarginaliaResults(html, qq, url) {
+function extractMarginaliaItems(html) {
   const strip = (x) => x.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
   const items = [];
   const blocks = [...html.matchAll(/<section[^>]*class="card search-result"[^>]*>([\s\S]*?)<\/section>/g)];
@@ -77,6 +103,10 @@ function renderMarginaliaResults(html, qq, url) {
     items.push({ url: u[1], title: t ? strip(t[1]).slice(0, 150) || u[1] : u[1], desc: d ? strip(d[1]).slice(0, 300) : "" });
     if (items.length >= 12) break;
   }
+  return items;
+}
+function renderWebResults(items, qq, url, source) {
+  items = (items || []).filter((it) => it && /^https?:\/\//.test(it.url)).slice(0, 12);
   if (!items.length) return null;
   const selfBase = url.origin + url.pathname;
   const cards = items.map((it, i) =>
@@ -97,7 +127,7 @@ function renderMarginaliaResults(html, qq, url) {
     + `<body><div class="wrap"><h1>Prometheus Search</h1>`
     + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(qq)}"><button type="submit">Go</button></form>`
     + cards
-    + `<div class="src">Results via Marginalia, rendered inside the proxy. Result links open directly.</div>`
+    + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open directly.</div>`
     + `</div></body></html>`;
   const res = new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   try {
@@ -311,8 +341,17 @@ export default {
         if (hit) return hit;
       } catch (e) {}
       try {
-        const mres = await marginaliaSearch(qq, url);
-        if (mres) return mres;
+        if (env && env.BRAVE_KEY) {
+          const bres = await braveSearch(qq, url, env);
+          if (bres) return bres;
+        }
+      } catch (e) { /* fall through to Marginalia */ }
+      try {
+        const items = await marginaliaSearch(qq, url);
+        if (items && items.length) {
+          const mres = renderWebResults(items, qq, url, "Marginalia");
+          if (mres) return mres;
+        }
       } catch (e) { /* fall through to DDG */ }
       // Server-side search: POST the query to DDG and return rewritten HTML
       // directly. GETs to /html/ 522 from Workers egress far more often than POSTs.
