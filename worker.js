@@ -89,7 +89,7 @@ function renderWebResults(items, qq, url, source) {
   if (!items.length) return null;
   const selfBase = url.origin + url.pathname;
   const cards = items.map((it, i) =>
-    `<div class="r"><div class="n">${i + 1}</div><div><a class="t" href="${escHtml(it.url)}" target="_blank" rel="noopener">${escHtml(it.title)}</a>`
+    `<div class="r"><div class="n">${i + 1}</div><div><a class="t" href="${escHtml(selfBase + "?url=" + encodeURIComponent(it.url))}">${escHtml(it.title)}</a>`
     + `<div class="u">${escHtml(it.url.length > 80 ? it.url.slice(0, 80) + "\u2026" : it.url)}</div>`
     + (it.desc ? `<div class="d">${escHtml(it.desc)}</div>` : "") + `</div></div>`).join("");
   const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
@@ -106,7 +106,7 @@ function renderWebResults(items, qq, url, source) {
     + `<body><div class="wrap"><h1>Prometheus Search</h1>`
     + `<form action="${escHtml(selfBase)}" method="get"><input name="q" value="${escHtml(qq)}"><button type="submit">Go</button></form>`
     + cards
-    + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open directly.</div>`
+    + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div>`
     + `</div></body></html>`;
   const res = new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   try {
