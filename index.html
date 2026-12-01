@@ -7,97 +7,104 @@
 <style>
   html, body {
     margin: 0; padding: 0; height: 100%;
-    background: #0a3d1f;
+    background: #0a0f0a; color: #c9e6c9;
     font-family: system-ui, -apple-system, sans-serif;
   }
+  body { display: flex; flex-direction: column; }
   #bar {
-    display: flex; gap: 8px; padding: 18px;
-    max-width: 900px; margin: 0 auto;
+    display: flex; gap: 10px; align-items: center;
+    padding: 16px 18px 6px; max-width: 860px; margin: 0 auto; width: 100%;
+    box-sizing: border-box;
   }
-  #q {
-    flex: 0 0 220px; padding: 12px 16px; font-size: 16px;
-    border: 2px solid #1f7a3d; border-radius: 6px;
-    background: #062b15; color: #c8f0d4;
-    outline: none;
+  #home {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 46px; height: 46px; flex: none;
+    border-radius: 12px; border: 1px solid #1f5c2e;
+    background: #0e160e; color: #4ade80; font-size: 22px;
+    text-decoration: none; cursor: pointer;
   }
-  #goq {
-    padding: 12px 18px; font-size: 16px; cursor: pointer;
-    background: #14522a; color: #fff;
-    border: none; border-radius: 6px;
+  #brand { color: #4ade80; font-weight: 800; letter-spacing: 2px; font-size: 18px; white-space: nowrap; }
+  #box {
+    flex: 1; padding: 13px 16px; font-size: 15px;
+    border: 1px solid #1f5c2e; border-radius: 12px;
+    background: #0e160e; color: #e6f5e6; outline: none;
+    min-width: 0;
   }
-  #goq:hover { background: #1f7a3d; }
-  #url {
-    flex: 1; padding: 12px 16px; font-size: 16px;
-    border: 2px solid #1f7a3d; border-radius: 6px;
-    background: #062b15; color: #c8f0d4;
-    outline: none;
-  }
-  #url:focus { border-color: #37c25e; }
+  #box:focus { border-color: #4ade80; }
   #go {
-    padding: 12px 28px; font-size: 16px; cursor: pointer;
-    background: #1f7a3d; color: #fff;
-    border: none; border-radius: 6px;
+    padding: 13px 24px; font-size: 15px; font-weight: 700; cursor: pointer;
+    background: #16a34a; color: #fff; border: none; border-radius: 12px;
   }
-  #go:hover { background: #37c25e; }
+  #go:hover { background: #22c55e; }
   #hint {
-    max-width: 900px; margin: 0 auto; padding: 0 18px;
-    color: #7fae8c; font-size: 13px;
+    max-width: 860px; margin: 0 auto; padding: 8px 18px 12px; width: 100%;
+    box-sizing: border-box; color: #2f7a3f; font-size: 12px;
   }
-  #hint code { color: #c8f0d4; }
-  #frame { width: 100%; height: calc(100% - 130px); border: none; background: #062b15; }
   #err {
-    display: none; max-width: 900px; margin: 12px auto; padding: 12px 16px;
-    background: #4d1a1a; color: #ffd7d7; border-radius: 6px; font-size: 14px;
+    display: none; max-width: 860px; margin: 0 auto 12px; padding: 10px 14px; width: calc(100% - 36px);
+    box-sizing: border-box; background: #221014; color: #e0a0a0;
+    border: 1px solid #7f2d2d; border-radius: 8px; font-size: 14px;
   }
+  #frame { flex: 1; width: 100%; border: none; background: #0a0f0a; min-height: 0; }
 </style>
 </head>
 <body>
   <div id="bar">
-    <input id="q" type="text" placeholder="Search DuckDuckGo..." autocomplete="off" spellcheck="false">
-    <button id="goq">Search</button>
-    <input id="url" type="text" placeholder="Enter URL, e.g. https://www.youtube.com/watch?v=..." autocomplete="off" spellcheck="false">
+    <a id="home" href="#" title="Prometheus home">&#8962;</a>
+    <span id="brand">PROMETHEUS</span>
+    <input id="box" type="text" placeholder="Search, or paste a URL to open it" autocomplete="off" spellcheck="false">
     <button id="go">Go</button>
   </div>
-  <div id="hint">Powered by your Cloudflare Worker. Set it in <code>config.js</code> (<code>WORKER_URL</code>), then deploy this page to GitHub Pages. Direct playback of some sites (e.g. YouTube embeds) may still be restricted by the target site.</div>
+  <div id="hint">One box: plaintext searches, URLs open inside the proxy. Powered by your Cloudflare Worker.</div>
   <div id="err"></div>
-  <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" title="Proxied page"></iframe>
+  <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" title="Prometheus"></iframe>
   <script src="config.js"></script>
   <script>
-    var input = document.getElementById('url');
-    var qinput = document.getElementById('q');
-    function goSearch() {
-      var qq = qinput.value.trim();
-      if (!qq) { showErr('Enter a search first.'); return; }
-      var base2 = (typeof WORKER_URL !== 'undefined' ? WORKER_URL : '').replace(/\/$/, '');
-      if (!base2 || base2.indexOf('REPLACE_ME') !== -1) {
-        showErr('No Worker configured yet.');
-        return;
-      }
-      err.style.display = 'none';
-      frame.src = base2 + '/?q=' + encodeURIComponent(qq);
-    }
-    document.getElementById('goq').addEventListener('click', goSearch);
-    qinput.addEventListener('keydown', function (e) { if (e.key === 'Enter') goSearch(); });
+    var box = document.getElementById('box');
     var frame = document.getElementById('frame');
     var err = document.getElementById('err');
-    function showErr(msg) { err.textContent = msg; err.style.display = 'block'; }
-    function go() {
-      err.style.display = 'none';
-      var raw = input.value.trim();
-      if (!raw) { showErr('Enter a URL first.'); return; }
-      if (!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
-      var base = (typeof WORKER_URL !== 'undefined' ? WORKER_URL : '').replace(/\/$/, '');
-      if (!base || base.indexOf('REPLACE_ME') !== -1) {
-        showErr('No Worker configured yet. Copy config.example.js to config.js and set WORKER_URL to your deployed Worker URL.');
-        return;
-      }
-      try { new URL(raw); } catch (e) { showErr('That does not look like a valid URL.'); return; }
-      frame.src = base + '/?url=' + encodeURIComponent(raw);
+    function base() {
+      var b = (typeof WORKER_URL !== 'undefined' ? WORKER_URL : '').replace(/\/$/, '');
+      return (!b || b.indexOf('REPLACE_ME') !== -1) ? '' : b;
     }
-    document.getElementById('go').addEventListener('click', go);
-    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
-    var q = new URLSearchParams(location.search).get('u');
-    if (q) { input.value = q; go(); }
+    function showErr(msg) { err.textContent = msg; err.style.display = 'block'; }
+    function looksLikeUrl(q) {
+      var t = q.trim();
+      if (!t || /\s/.test(t)) return false;
+      if (/^(https?:\/\/)/i.test(t)) return true;
+      return /^([\w-]+(\.[\w-]+)+)(:\d+)?(\/\S*)?$/.test(t);
+    }
+    function submit() {
+      err.style.display = 'none';
+      var raw = box.value.trim();
+      if (!raw) { showErr('Type a search or paste a URL first.'); return; }
+      var b = base();
+      if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
+      if (looksLikeUrl(raw)) {
+        if (!/^(https?:\/\/)/i.test(raw)) raw = 'https://' + raw;
+        frame.src = b + '/?url=' + encodeURIComponent(raw);
+      } else {
+        frame.src = b + '/?q=' + encodeURIComponent(raw);
+      }
+    }
+    function goHome(e) {
+      if (e) e.preventDefault();
+      err.style.display = 'none';
+      var b = base();
+      if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
+      box.value = '';
+      frame.src = b + '/';
+    }
+    document.getElementById('go').addEventListener('click', submit);
+    document.getElementById('home').addEventListener('click', goHome);
+    box.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    (function init() {
+      var b = base();
+      if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
+      var u = new URLSearchParams(location.search).get('u');
+      if (u) { box.value = u; submit(); }
+      else { frame.src = b + '/'; }
+    })();
   </script>
 </body>
 </html>
