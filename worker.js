@@ -141,7 +141,7 @@ function safeJsonForScript(val) {
 // playback fails (e.g. datacenter IP / BotGuard / LOGIN_REQUIRED).
 function rewriteYouTubeHtml(bodyText, target, url) {
   const selfBase = url.origin + url.pathname;
-  const baseTag = `<base href="${escHtml(target.origin + "/")}">`;
+  const origin = target.origin;
   const shim = String.raw`<script>(function(){
   var SELF_BASE = ${safeJsonForScript(selfBase)};
   var CURRENT_URL = ${safeJsonForScript(target.toString())};
@@ -499,11 +499,18 @@ function rewriteYouTubeHtml(bodyText, target, url) {
   });
 })();</script>`;
 
-  const inject = baseTag + shim;
+  // Rewrite root-relative static asset URLs (/s/*, /yts/*) directly to
+  // YouTube's origin instead of injecting <base>, because <base> causes
+  // History.replaceState("/") to throw a cross-origin SecurityError and breaks
+  // inline <svg><use href="#..."> icons.
+  bodyText = bodyText
+    .replace(/(src|href)="(\/(?:s|yts)\/[^"]*)"/g, (_, attr, path) => `${attr}="${origin}${path}"`)
+    .replace(/(src|href)='(\/(?:s|yts)\/[^']*)'/g, (_, attr, path) => `${attr}='${origin}${path}'`);
+
   if (/<head[^>]*>/i.test(bodyText)) {
-    return bodyText.replace(/<head[^>]*>/i, (m) => m + inject);
+    return bodyText.replace(/<head[^>]*>/i, (m) => m + shim);
   }
-  return inject + bodyText;
+  return shim + bodyText;
 }
 // Shared page chrome: every worker-rendered page gets the same header with
 // a home button and the same search box, so navigation never strands you.
