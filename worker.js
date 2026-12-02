@@ -141,10 +141,11 @@ function fallbackBlurb(u) {
     return seg ? `Page on ${host} (${seg.slice(0, 70)})` : `Visit ${host} through Prometheus.`;
   } catch (e) { return ""; }
 }
-function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force) {
+function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force, startNum) {
   items = (items || []).filter((it) => it && /^https?:\/\//.test(it.url)).slice(0, 12);
   if (!items.length && !force) return null;
   page = Math.min(99, Math.max(1, page | 0 || 1));
+  const baseNum = (typeof startNum === "number" && startNum >= 1) ? (startNum | 0) : (((page - 1) * 9) + 1);
   const selfBase = url.origin + url.pathname;
   const cards = items.length ? items.map((it, i) => {
     const href = selfBase + "?url=" + encodeURIComponent(it.url);
@@ -158,7 +159,7 @@ function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force)
       : "";
     const urlText = it.url.length > 80 ? it.url.slice(0, 80) + "\u2026" : it.url;
     const ageHtml = it.age ? `<span class="age"> &bull; ${escHtml(it.age)}</span>` : "";
-    return `<div class="r"><div class="n">${i + 1}</div><div class="body">`
+    return `<div class="r"><div class="n">${baseNum + i}</div><div class="body">`
       + `<div class="head">${iconHtml}<a class="t" href="${escHtml(href)}">${escHtml(it.title)}</a></div>`
       + `<div class="u">${escHtml(urlText)}${ageHtml}</div>`
       + (blurb ? `<div class="d">${escHtml(blurb)}</div>` : "")
@@ -171,7 +172,7 @@ function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force)
     + chromeCss() + heroCss()
     + `.wrap{max-width:760px;margin:0 auto}`
     + `.r{display:flex;gap:14px;align-items:flex-start;margin-bottom:14px;padding:13px 15px;background:#0d150d;border:1px solid #16301b;border-radius:10px}`
-    + `.n{color:#2f7a3f;font-weight:700;font-size:13px;padding-top:2px;flex:none;min-width:16px}`
+    + `.n{color:#2f7a3f;font-weight:700;font-size:13px;padding-top:2px;flex:none;min-width:22px;text-align:right}`
     + `.body{flex:1;min-width:0}`
     + `.head{display:flex;align-items:center;gap:8px}`
     + `.fav{width:16px;height:16px;border-radius:3px;flex:none;object-fit:contain;background:#0a0f0a}`
@@ -193,7 +194,7 @@ function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force)
   const res = new Response(pageHtml, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   try {
     const cache = caches.default;
-    cache.put(new Request(selfBase + "?q=" + encodeURIComponent(qq) + "&p=" + page + "&v=2"), res.clone()).catch(() => {});
+    cache.put(new Request(selfBase + "?q=" + encodeURIComponent(qq) + "&p=" + page + "&v=3"), res.clone()).catch(() => {});
   } catch (e) {}
   return res;
 }
@@ -742,7 +743,7 @@ export default {
     const qq = url.searchParams.get("q");
     if (qq) {
       const page = Math.min(99, Math.max(1, parseInt(url.searchParams.get("p") || "1", 10) || 1));
-      const cacheKey = new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq) + "&p=" + page + "&v=2");
+      const cacheKey = new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq) + "&p=" + page + "&v=3");
       if (looksLikeUrl(qq)) {
         const selfBase0 = url.origin + url.pathname;
         return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(asUrl(qq)), 302);
@@ -754,13 +755,14 @@ export default {
       try {
         if (env && env.BRAVE_KEY) {
           const bres = page <= 2 ? await braveSearch(qq, url, env, page) : null;
-          if (bres && bres.items.length) return renderWebResults(bres.items.slice(0, 9), qq, url, "Brave", page, true, 99);
+          if (bres && bres.items.length) return renderWebResults(bres.items.slice(0, 9), qq, url, "Brave", page, true, 99, false, ((page - 1) * 9) + 1);
         }
       } catch (e) { /* fall through to Marginalia */ }
       try {
         const mres = await marginaliaSearch(qq, url, page);
         if (mres && mres.items.length) {
-          const rendered = renderWebResults(mres.items.slice(0, 12), qq, url, "Marginalia", page, true, 99);
+          const mStart = (env && env.BRAVE_KEY && page > 2) ? (19 + ((page - 3) * 12)) : (((page - 1) * 12) + 1);
+          const rendered = renderWebResults(mres.items.slice(0, 12), qq, url, "Marginalia", page, true, 99, false, mStart);
           if (rendered) return rendered;
         }
       } catch (e) { /* fall through to DDG */ }
