@@ -993,6 +993,15 @@
       persistTabs();
     });
 
+    window.addEventListener('message', function (e) {
+      var b = base();
+      if (!b || !e || !e.data || e.data.prometheus !== 'signin') return;
+      try { if (e.origin !== new URL(b).origin) return; } catch (err) { return; }
+      setDrawerOpen(true);
+      var card = document.getElementById('oauth-card');
+      if (card) { try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (err2) {} }
+    });
+
     // --- Optional Google OAuth 2.0 (GIS) + YouTube Data API v3 ---
     function getGoogleClientId() {
       try {
