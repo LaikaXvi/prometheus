@@ -210,6 +210,52 @@ async function getActiveOAuthSession(request, env) {
   }
 }
 
+let googleCertsCache = { keys: null, ts: 0 };
+async function getGoogleCerts() {
+  const now = Date.now();
+  if (googleCertsCache.keys && now - googleCertsCache.ts < 6 * 3600 * 1000) return googleCertsCache.keys;
+  const r = await fetch("https://www.googleapis.com/oauth2/v3/certs");
+  if (!r.ok) throw new Error("cert fetch failed");
+  const j = await r.json();
+  googleCertsCache = { keys: (j && j.keys) || [], ts: now };
+  return googleCertsCache.keys;
+}
+async function verifyGoogleCredential(credential, expectedAud) {
+  const parts = String(credential || "").split(".");
+  if (parts.length !== 3) return { ok: false, error: "malformed credential" };
+  let header;
+  try { header = JSON.parse(new TextDecoder().decode(b64uDecode(parts[0]))); }
+  catch (e) { return { ok: false, error: "bad header" }; }
+  if (!header || !header.kid) return { ok: false, error: "no kid" };
+  const keys = await getGoogleCerts();
+  const jwk = keys.find((k) => k && k.kid === header.kid);
+  if (!jwk) return { ok: false, error: "unknown key" };
+  const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  const data = new TextEncoder().encode(parts[0] + "." + parts[1]);
+  let sig;
+  try { sig = b64uDecode(parts[2]); } catch (e) { return { ok: false, error: "bad signature encoding" }; }
+  const valid = await crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, key, sig, data);
+  if (!valid) return { ok: false, error: "bad signature" };
+  let payload;
+  try { payload = JSON.parse(new TextDecoder().decode(b64uDecode(parts[1]))); }
+  catch (e) { return { ok: false, error: "bad payload" }; }
+  if (payload.iss !== "https://accounts.google.com" && payload.iss !== "accounts.google.com") return { ok: false, error: "bad issuer" };
+  if (payload.aud !== expectedAud) return { ok: false, error: "bad audience" };
+  const nowS = Math.floor(Date.now() / 1000);
+  if (!payload.exp || payload.exp < nowS - 60) return { ok: false, error: "expired" };
+  if (!payload.sub) return { ok: false, error: "no subject" };
+  return { ok: true, payload };
+}
+async function getIdentitySession(request, env) {
+  try {
+    const cookies = parseCookies(request.headers.get("Cookie") || "");
+    const raw = cookies.get("prometheus_identity");
+    if (!raw) return null;
+    const sess = await unsealSession(raw, env);
+    if (!sess || !sess.id_token || !sess.sub) return null;
+    return sess;
+  } catch (e) { return null; }
+}
 async function handleAuthRoutes(request, url, env) {
   const p = url.pathname;
   if (p === "/auth/google") {
@@ -303,6 +349,59 @@ async function handleAuthRoutes(request, url, env) {
     }
   }
 
+  if (p === "/auth/config") {
+    const h = corsCredHeaders(request);
+    h.set("content-type", "application/json; charset=utf-8");
+    h.set("Cache-Control", "no-store");
+    return new Response(JSON.stringify({
+      clientId: (env && env.GOOGLE_CLIENT_ID) || "",
+      configured: oauthConfigured(env),
+    }), { status: 200, headers: h });
+  }
+
+  if (p === "/auth/google/credential") {
+    const h = corsCredHeaders(request);
+    h.set("content-type", "application/json; charset=utf-8");
+    h.set("Cache-Control", "no-store");
+    if (request.method !== "POST") {
+      return new Response(JSON.stringify({ error: "POST required." }), { status: 405, headers: h });
+    }
+    let body = null;
+    try { body = await request.json(); }
+    catch (e) { return new Response(JSON.stringify({ error: "Bad JSON." }), { status: 400, headers: h }); }
+    const credential = body && typeof body.credential === "string" ? body.credential : "";
+    const suppliedId = body && typeof body.client_id === "string" ? body.client_id.trim() : "";
+    const envId = (env && env.GOOGLE_CLIENT_ID) || "";
+    if (envId && suppliedId && suppliedId !== envId) {
+      return new Response(JSON.stringify({ error: "Client mismatch." }), { status: 403, headers: h });
+    }
+    const aud = envId || suppliedId;
+    if (!aud) {
+      return new Response(JSON.stringify({ error: "No client ID available." }), { status: 400, headers: h });
+    }
+    if (!credential) {
+      return new Response(JSON.stringify({ error: "No credential." }), { status: 400, headers: h });
+    }
+    let v;
+    try { v = await verifyGoogleCredential(credential, aud); }
+    catch (e) { return new Response(JSON.stringify({ error: "Verification failed." }), { status: 502, headers: h }); }
+    if (!v.ok) {
+      return new Response(JSON.stringify({ error: "Invalid credential: " + v.error }), { status: 401, headers: h });
+    }
+    const pl = v.payload;
+    const profile = {
+      title: String(pl.name || pl.email || "Google Account").slice(0, 100),
+      handle: String(pl.email || "").slice(0, 100),
+      avatar: String(pl.picture || ""),
+    };
+    const sealed = await sealSession({ id_token: true, sub: pl.sub, email: pl.email || "", profile }, env);
+    if (sealed) {
+      h.append("Set-Cookie", `prometheus_identity=${sealed}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=2592000`);
+      return new Response(JSON.stringify({ ok: true, profile, api: false, session: true }), { status: 200, headers: h });
+    }
+    return new Response(JSON.stringify({ ok: true, profile, api: false, session: false }), { status: 200, headers: h });
+  }
+
   if (p === "/auth/session") {
     const h = corsCredHeaders(request);
     h.set("content-type", "application/json; charset=utf-8");
@@ -313,10 +412,12 @@ async function handleAuthRoutes(request, url, env) {
     }
     const { session, refreshedCookie } = await getActiveOAuthSession(request, env);
     if (refreshedCookie) h.append("Set-Cookie", refreshedCookie);
+    const identitySess = await getIdentitySession(request, env);
     return new Response(JSON.stringify({
       configured: true,
       authenticated: !!session,
       profile: session ? (session.profile || null) : null,
+      identity: identitySess && identitySess.profile ? identitySess.profile : null,
     }), { status: 200, headers: h });
   }
 
@@ -367,6 +468,7 @@ async function handleAuthRoutes(request, url, env) {
       fetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(session.access_token), { method: "POST" }).catch(() => {});
     }
     h.append("Set-Cookie", "prometheus_session=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0");
+    h.append("Set-Cookie", "prometheus_identity=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0");
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: h });
   }
 
