@@ -205,6 +205,36 @@
     display: none; padding-top: 2px;
   }
   #storage-status.show { display: block; }
+
+  /* Optional Google OAuth / YouTube Account panel */
+  .oauth-row { display: flex; gap: 6px; align-items: center; }
+  .oauth-input {
+    flex: 1; min-width: 0; padding: 7px 9px; font-size: 12px;
+    background: #0e160e; color: #e6f5e6;
+    border: 1px solid #1f5c2e; border-radius: 7px; outline: none;
+  }
+  .oauth-input:focus { border-color: #4ade80; }
+  .oauth-profile {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px; border-radius: 8px;
+    background: #0e170e; border: 1px solid #1f5c2e;
+  }
+  .oauth-avatar {
+    width: 28px; height: 28px; border-radius: 50%; object-fit: cover;
+    background: #16301b; flex: none;
+  }
+  .oauth-tabs { display: flex; gap: 4px; }
+  .oauth-tab {
+    flex: 1; padding: 5px 6px; font-size: 11px; font-weight: 600;
+    background: #0e170e; color: #7aa37a;
+    border: 1px solid #16301b; border-radius: 7px; cursor: pointer;
+  }
+  .oauth-tab.active { background: #132a18; color: #4ade80; border-color: #22c55e; }
+  .oauth-list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+  .oauth-thumb { width: 28px; height: 28px; border-radius: 5px; object-fit: cover; flex: none; background: #0e160e; }
+  .oauth-status { font-size: 11px; color: #7aa37a; line-height: 1.4; }
+  .oauth-status.err { color: #fca5a5; }
+  .oauth-code { font-family: ui-monospace, monospace; font-size: 11px; color: #86efac; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -255,6 +285,46 @@
 
       <section class="section">
         <div class="sec-head">
+          <span class="sec-label">YouTube Account</span>
+          <button id="oauth-config-btn" class="sec-btn" style="display:none">Client ID</button>
+        </div>
+        <div class="settings-card" id="oauth-card">
+          <div id="oauth-setup">
+            <p class="settings-note">Optional Google OAuth 2.0 (YouTube Data API v3) to browse your subscriptions, playlists, and liked videos.</p>
+            <div class="oauth-row">
+              <input id="oauth-client-input" class="oauth-input" type="text" placeholder="Google OAuth Client ID (.apps.googleusercontent.com)" autocomplete="off" spellcheck="false">
+              <button id="oauth-save-id" class="sec-btn">Save</button>
+            </div>
+            <div class="oauth-status">Add <span class="oauth-code" id="oauth-origin-hint"></span> as an Authorized JavaScript origin in Google Cloud Console.</div>
+          </div>
+
+          <div id="oauth-signed-out" style="display:none">
+            <button id="oauth-signin-btn" class="action-btn">Sign in with Google</button>
+          </div>
+
+          <div id="oauth-signed-in" style="display:none">
+            <div class="oauth-profile">
+              <img id="oauth-avatar" class="oauth-avatar" alt="" style="display:none">
+              <div class="item-meta">
+                <div class="item-title" id="oauth-name">YouTube Account</div>
+                <div class="item-sub" id="oauth-handle">Connected via Google OAuth</div>
+              </div>
+              <button id="oauth-signout-btn" class="sec-btn">Sign out</button>
+            </div>
+            <div class="oauth-tabs">
+              <button class="oauth-tab active" data-yt-tab="subs">Subs</button>
+              <button class="oauth-tab" data-yt-tab="playlists">Playlists</button>
+              <button class="oauth-tab" data-yt-tab="liked">Liked</button>
+            </div>
+            <div class="oauth-list" id="oauth-list"></div>
+          </div>
+
+          <div id="oauth-status" class="oauth-status" style="display:none"></div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="sec-head">
           <span class="sec-label">Site Storage</span>
         </div>
         <div class="settings-card">
@@ -285,6 +355,25 @@
 
     var TABS_KEY = 'prometheus.tabs.v1';
     var FAVS_KEY = 'prometheus.favorites.v1';
+    var OAUTH_CLIENT_KEY = 'prometheus.googleClientId.v1';
+    var OAUTH_SESSION_KEY = 'prometheus.googleAuth.v1';
+    var YT_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+
+    var oauthSetupEl = document.getElementById('oauth-setup');
+    var oauthSignedOutEl = document.getElementById('oauth-signed-out');
+    var oauthSignedInEl = document.getElementById('oauth-signed-in');
+    var oauthConfigBtn = document.getElementById('oauth-config-btn');
+    var oauthClientInput = document.getElementById('oauth-client-input');
+    var oauthOriginHint = document.getElementById('oauth-origin-hint');
+    var oauthAvatarEl = document.getElementById('oauth-avatar');
+    var oauthNameEl = document.getElementById('oauth-name');
+    var oauthHandleEl = document.getElementById('oauth-handle');
+    var oauthListEl = document.getElementById('oauth-list');
+    var oauthStatusEl = document.getElementById('oauth-status');
+
+    var oauthState = { token: '', expiresAt: 0, channel: null, tab: 'subs' };
+    var oauthEditingId = false;
+    var gisLoaderPromise = null;
 
     var tabs = [];
     var activeTabId = null;
@@ -666,6 +755,10 @@
     function clearCachedSiteStorage() {
       showStorageStatus('Clearing cached site storage\u2026');
       try { sessionStorage.clear(); } catch (e) {}
+      oauthState.token = '';
+      oauthState.expiresAt = 0;
+      oauthState.channel = null;
+      renderOAuthUi();
       try {
         if (window.caches && caches.keys) {
           caches.keys().then(function (ks) {
@@ -803,9 +896,326 @@
       persistTabs();
     });
 
+    // --- Optional Google OAuth 2.0 (GIS) + YouTube Data API v3 ---
+    function getGoogleClientId() {
+      try {
+        var saved = (localStorage.getItem(OAUTH_CLIENT_KEY) || '').trim();
+        if (saved) return saved;
+      } catch (e) {}
+      var cfg = (typeof GOOGLE_CLIENT_ID !== 'undefined' ? String(GOOGLE_CLIENT_ID) : '').trim();
+      return (cfg && cfg.indexOf('REPLACE_ME') === -1) ? cfg : '';
+    }
+
+    function setOAuthStatus(msg, isErr) {
+      if (!msg) {
+        oauthStatusEl.style.display = 'none';
+        oauthStatusEl.textContent = '';
+        oauthStatusEl.classList.remove('err');
+        return;
+      }
+      oauthStatusEl.textContent = msg;
+      oauthStatusEl.classList.toggle('err', !!isErr);
+      oauthStatusEl.style.display = 'block';
+    }
+
+    function loadOAuthSession() {
+      try {
+        var raw = JSON.parse(sessionStorage.getItem(OAUTH_SESSION_KEY) || 'null');
+        if (raw && raw.token && raw.expiresAt && Date.now() < raw.expiresAt - 15000) {
+          oauthState.token = raw.token;
+          oauthState.expiresAt = raw.expiresAt;
+          oauthState.channel = raw.channel || null;
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    function saveOAuthSession() {
+      try {
+        if (!oauthState.token) {
+          sessionStorage.removeItem(OAUTH_SESSION_KEY);
+          return;
+        }
+        sessionStorage.setItem(OAUTH_SESSION_KEY, JSON.stringify({
+          token: oauthState.token,
+          expiresAt: oauthState.expiresAt,
+          channel: oauthState.channel
+        }));
+      } catch (e) {}
+    }
+
+    function hasValidOAuthToken() {
+      return !!(oauthState.token && oauthState.expiresAt && Date.now() < oauthState.expiresAt - 10000);
+    }
+
+    function loadGisScript() {
+      if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
+      if (gisLoaderPromise) return gisLoaderPromise;
+      gisLoaderPromise = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = 'https://accounts.google.com/gsi/client';
+        s.async = true;
+        s.defer = true;
+        s.onload = function () { resolve(); };
+        s.onerror = function () { gisLoaderPromise = null; reject(new Error('Could not load Google Identity Services script.')); };
+        document.head.appendChild(s);
+      });
+      return gisLoaderPromise;
+    }
+
+    function ytApiGet(endpoint) {
+      if (!hasValidOAuthToken()) return Promise.reject(new Error('Session expired. Sign in again.'));
+      return fetch('https://www.googleapis.com/youtube/v3/' + endpoint, {
+        headers: { 'Authorization': 'Bearer ' + oauthState.token }
+      }).then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok) {
+            var msg = (j && j.error && j.error.message) ? j.error.message : ('YouTube API error (' + r.status + ')');
+            if (r.status === 401) {
+              oauthState.token = '';
+              oauthState.expiresAt = 0;
+              saveOAuthSession();
+              renderOAuthUi();
+            }
+            throw new Error(msg);
+          }
+          return j;
+        });
+      });
+    }
+
+    function renderOAuthUi() {
+      var cid = getGoogleClientId();
+      if (oauthOriginHint) oauthOriginHint.textContent = location.origin;
+      var signedIn = hasValidOAuthToken();
+      var showSetup = !cid || oauthEditingId;
+
+      oauthSetupEl.style.display = showSetup ? 'flex' : 'none';
+      if (showSetup) oauthSetupEl.style.flexDirection = 'column';
+      if (showSetup) oauthSetupEl.style.gap = '6px';
+      oauthConfigBtn.style.display = cid && !signedIn ? 'inline-block' : 'none';
+      oauthConfigBtn.textContent = oauthEditingId ? 'Done' : 'Client ID';
+      oauthSignedOutEl.style.display = (cid && !signedIn && !oauthEditingId) ? 'block' : 'none';
+      oauthSignedInEl.style.display = signedIn ? 'flex' : 'none';
+      if (signedIn) {
+        oauthSignedInEl.style.flexDirection = 'column';
+        oauthSignedInEl.style.gap = '8px';
+        var ch = oauthState.channel;
+        oauthNameEl.textContent = (ch && ch.title) ? ch.title : 'YouTube Account';
+        oauthHandleEl.textContent = (ch && ch.handle) ? ch.handle : 'Connected via Google OAuth';
+        if (ch && ch.avatar) {
+          oauthAvatarEl.src = ch.avatar;
+          oauthAvatarEl.style.display = 'block';
+        } else {
+          oauthAvatarEl.style.display = 'none';
+        }
+      }
+      if (oauthEditingId) oauthClientInput.value = cid;
+    }
+
+    function renderOAuthItems(rows) {
+      oauthListEl.innerHTML = '';
+      if (!rows.length) {
+        var empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'No items found.';
+        oauthListEl.appendChild(empty);
+        return;
+      }
+      rows.forEach(function (it) {
+        var row = document.createElement('div');
+        row.className = 'item';
+        row.addEventListener('click', function () {
+          navigateActive(it.url);
+          setDrawerOpen(false);
+        });
+        if (it.thumb) {
+          var img = document.createElement('img');
+          img.className = 'oauth-thumb';
+          img.loading = 'lazy';
+          img.src = it.thumb;
+          img.alt = '';
+          row.appendChild(img);
+        }
+        var meta = document.createElement('div');
+        meta.className = 'item-meta';
+        var tEl = document.createElement('div');
+        tEl.className = 'item-title';
+        tEl.textContent = it.title;
+        var sEl = document.createElement('div');
+        sEl.className = 'item-sub';
+        sEl.textContent = it.sub || '';
+        meta.appendChild(tEl);
+        meta.appendChild(sEl);
+        row.appendChild(meta);
+
+        var nt = document.createElement('button');
+        nt.className = 'item-act';
+        nt.title = 'Open in new tab';
+        nt.textContent = '+';
+        nt.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          createTab({ url: it.url, title: it.title, isHome: false, activate: true });
+          setDrawerOpen(false);
+        });
+        row.appendChild(nt);
+        oauthListEl.appendChild(row);
+      });
+    }
+
+    function loadYouTubeTab(kind) {
+      oauthState.tab = kind || 'subs';
+      document.querySelectorAll('.oauth-tab').forEach(function (btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-yt-tab') === oauthState.tab);
+      });
+      if (!hasValidOAuthToken()) return;
+      oauthListEl.innerHTML = '<div class="empty">Loading\u2026</div>';
+      setOAuthStatus('');
+
+      var req;
+      if (oauthState.tab === 'playlists') {
+        req = ytApiGet('playlists?part=snippet&mine=true&maxResults=20').then(function (j) {
+          return (j.items || []).map(function (p) {
+            var sn = p.snippet || {};
+            return {
+              title: sn.title || 'Playlist',
+              sub: 'Playlist',
+              url: 'https://www.youtube.com/playlist?list=' + encodeURIComponent(p.id),
+              thumb: (sn.thumbnails && sn.thumbnails.default && sn.thumbnails.default.url) || ''
+            };
+          });
+        });
+      } else if (oauthState.tab === 'liked') {
+        req = ytApiGet('videos?part=snippet&myRating=like&maxResults=20').then(function (j) {
+          return (j.items || []).map(function (v) {
+            var sn = v.snippet || {};
+            return {
+              title: sn.title || 'Video',
+              sub: sn.channelTitle || 'Liked video',
+              url: 'https://www.youtube.com/watch?v=' + encodeURIComponent(v.id),
+              thumb: (sn.thumbnails && sn.thumbnails.default && sn.thumbnails.default.url) || ''
+            };
+          });
+        });
+      } else {
+        req = ytApiGet('subscriptions?part=snippet&mine=true&maxResults=25&order=alphabetical').then(function (j) {
+          return (j.items || []).map(function (s) {
+            var sn = s.snippet || {};
+            var chId = sn.resourceId && sn.resourceId.channelId;
+            return {
+              title: sn.title || 'Channel',
+              sub: 'Subscribed channel',
+              url: chId ? ('https://www.youtube.com/channel/' + encodeURIComponent(chId)) : 'https://www.youtube.com/',
+              thumb: (sn.thumbnails && sn.thumbnails.default && sn.thumbnails.default.url) || ''
+            };
+          });
+        });
+      }
+
+      req.then(renderOAuthItems).catch(function (e) {
+        oauthListEl.innerHTML = '';
+        setOAuthStatus(e && e.message ? e.message : 'Failed to load YouTube data.', true);
+      });
+    }
+
+    function loadYouTubeProfile() {
+      return ytApiGet('channels?part=snippet&mine=true').then(function (j) {
+        var ch = j && Array.isArray(j.items) && j.items[0];
+        if (ch && ch.snippet) {
+          oauthState.channel = {
+            title: ch.snippet.title || 'YouTube Account',
+            handle: ch.snippet.customUrl || 'Connected via Google OAuth',
+            avatar: (ch.snippet.thumbnails && ch.snippet.thumbnails.default && ch.snippet.thumbnails.default.url) || ''
+          };
+          saveOAuthSession();
+          renderOAuthUi();
+        }
+      }).catch(function () {});
+    }
+
+    function startGoogleSignIn() {
+      var cid = getGoogleClientId();
+      if (!cid) {
+        oauthEditingId = true;
+        renderOAuthUi();
+        setOAuthStatus('Enter a Google OAuth Client ID first.', true);
+        return;
+      }
+      setOAuthStatus('Opening Google sign-in\u2026');
+      loadGisScript().then(function () {
+        var client = google.accounts.oauth2.initTokenClient({
+          client_id: cid,
+          scope: YT_SCOPE,
+          callback: function (resp) {
+            if (!resp || resp.error || !resp.access_token) {
+              setOAuthStatus((resp && resp.error_description) || (resp && resp.error) || 'Google sign-in was cancelled.', true);
+              return;
+            }
+            oauthState.token = resp.access_token;
+            oauthState.expiresAt = Date.now() + ((parseInt(resp.expires_in, 10) || 3500) * 1000);
+            saveOAuthSession();
+            setOAuthStatus('');
+            renderOAuthUi();
+            loadYouTubeProfile();
+            loadYouTubeTab(oauthState.tab);
+          }
+        });
+        client.requestAccessToken({ prompt: 'consent' });
+      }).catch(function (e) {
+        setOAuthStatus(e && e.message ? e.message : 'Failed to initialize Google sign-in.', true);
+      });
+    }
+
+    function signOutGoogle() {
+      var tok = oauthState.token;
+      oauthState.token = '';
+      oauthState.expiresAt = 0;
+      oauthState.channel = null;
+      saveOAuthSession();
+      oauthListEl.innerHTML = '';
+      setOAuthStatus('Signed out.');
+      renderOAuthUi();
+      try {
+        if (tok && window.google && google.accounts && google.accounts.oauth2) {
+          google.accounts.oauth2.revoke(tok, function () {});
+        }
+      } catch (e) {}
+    }
+
+    document.getElementById('oauth-save-id').addEventListener('click', function () {
+      var val = oauthClientInput.value.trim();
+      try {
+        if (val) localStorage.setItem(OAUTH_CLIENT_KEY, val);
+        else localStorage.removeItem(OAUTH_CLIENT_KEY);
+      } catch (e) {}
+      oauthEditingId = false;
+      setOAuthStatus(val ? 'Client ID saved. Click Sign in with Google.' : 'Client ID cleared.');
+      renderOAuthUi();
+    });
+    oauthConfigBtn.addEventListener('click', function () {
+      oauthEditingId = !oauthEditingId;
+      setOAuthStatus('');
+      renderOAuthUi();
+    });
+    document.getElementById('oauth-signin-btn').addEventListener('click', startGoogleSignIn);
+    document.getElementById('oauth-signout-btn').addEventListener('click', signOutGoogle);
+    document.querySelectorAll('.oauth-tab').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        loadYouTubeTab(btn.getAttribute('data-yt-tab'));
+      });
+    });
+
     (function init() {
       var b = base();
       if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
+
+      if (loadOAuthSession()) {
+        renderOAuthUi();
+        loadYouTubeTab(oauthState.tab);
+      } else {
+        renderOAuthUi();
+      }
 
       var saved = loadPersisted();
       var u = new URLSearchParams(location.search).get('u');
