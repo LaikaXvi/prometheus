@@ -408,12 +408,35 @@
       setDrawerOpen(!document.body.classList.contains('drawer-open'));
     }
 
+    function shellHashFor(u) {
+      if (!u) return '';
+      if (looksLikeUrl(u)) {
+        var m = String(u).match(/^(https?):\/\/(.*)$/i);
+        if (m) return '#/' + (m[1].toLowerCase() === 'http' ? 'http/' : '') + m[2];
+        return '#/' + String(u).replace(/^(https?:\/\/)/i, '');
+      }
+      return '#/q/' + encodeURIComponent(u);
+    }
+    function urlFromShellHash() {
+      var h = location.hash || '';
+      if (h.charAt(0) === '#') h = h.slice(1);
+      if (h.charAt(0) !== '/') return '';
+      var rest = h.slice(1);
+      if (rest.indexOf('q/') === 0) {
+        try { return decodeURIComponent(rest.slice(2)); } catch (e) { return ''; }
+      }
+      var proto = 'https://';
+      if (rest.indexOf('http/') === 0) { proto = 'http://'; rest = rest.slice(5); }
+      else if (rest.indexOf('https/') === 0) { rest = rest.slice(6); }
+      var u = (proto + rest).split('#')[0];
+      if (!/^https?:\/\/[^\s\/]+\.[^\s\/]+/.test(u) && u.indexOf('https://localhost') !== 0 && u.indexOf('http://localhost') !== 0) return '';
+      return u;
+    }
     function syncQueryParam(u) {
       try {
         var next = new URL(location.href);
-        if (u) next.searchParams.set('u', u);
-        else next.searchParams.delete('u');
-        history.replaceState(null, '', next.pathname + next.search + next.hash);
+        next.searchParams.delete('u');
+        history.replaceState(null, '', next.pathname + shellHashFor(u));
       } catch (e) {}
     }
 
@@ -1494,7 +1517,7 @@
       initGisId();
 
       var saved = loadPersisted();
-      var u = new URLSearchParams(location.search).get('u');
+      var u = urlFromShellHash() || new URLSearchParams(location.search).get('u');
       try { if (u) history.replaceState(null, '', location.pathname); } catch (e) {}
 
       if (saved && saved.items.length) {
