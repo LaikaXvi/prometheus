@@ -424,13 +424,19 @@
       return /^([\w-]+(\.[\w-]+)+)(:\d+)?(\/\S*)?$/.test(t);
     }
 
+    function proxiedPath(abs) {
+      var u = new URL(abs);
+      var rest = u.host + u.pathname + u.search + (u.hash || '');
+      return (u.protocol === 'http:' ? '/http/' : '/') + rest;
+    }
     function computeFrameSrc(raw) {
       var b = base();
       if (!b) return '';
       if (!raw) return b + '/';
       if (looksLikeUrl(raw)) {
         var norm = /^(https?:\/\/)/i.test(raw) ? raw : 'https://' + raw;
-        return b + '/?url=' + encodeURIComponent(norm);
+        try { return b + proxiedPath(norm); }
+        catch (e) { return b + '/?q=' + encodeURIComponent(raw); }
       }
       return b + '/?q=' + encodeURIComponent(raw);
     }
@@ -1489,6 +1495,7 @@
 
       var saved = loadPersisted();
       var u = new URLSearchParams(location.search).get('u');
+      try { if (u) history.replaceState(null, '', location.pathname); } catch (e) {}
 
       if (saved && saved.items.length) {
         saved.items.forEach(function (it) {
