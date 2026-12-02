@@ -247,7 +247,9 @@ function rewriteYouTubeHtml(bodyText, target, url) {
   try {
     var origXhrOpen = XMLHttpRequest.prototype.open;
     var origXhrSend = XMLHttpRequest.prototype.send;
+    var origXhrSetHeader = XMLHttpRequest.prototype.setRequestHeader;
     XMLHttpRequest.prototype.open = function(method, u) {
+      this.__prometheusDrop = false;
       try {
         if (typeof u === "string") {
           if (isTelemetryUrl(u)) {
@@ -262,6 +264,10 @@ function rewriteYouTubeHtml(bodyText, target, url) {
         }
       } catch (e) {}
       return origXhrOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.setRequestHeader = function() {
+      if (this.__prometheusDrop) return;
+      return origXhrSetHeader.apply(this, arguments);
     };
     XMLHttpRequest.prototype.send = function() {
       if (this.__prometheusDrop) return;
@@ -718,12 +724,29 @@ export default {
       return new Response(home, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
     }
 
-    // Same-origin fallback: relative subresources and API calls from an
-    // already-proxied page (e.g. YouTube's /youtubei/*, /s/*, images) carry no
-    // ?url= of their own. Resolve them against the ?url= found in Referer (or
-    // the prometheus_origin cookie if Referer lacks ?url=), restricted to that
-    // same origin so this can't become an open relay.
+    // Same-origin fallback: relative navigations, subresources, and API calls
+    // from an already-proxied page (e.g. YouTube's /results, /watch,
+    // /youtubei/*, /s/*) carry no ?url= of their own.
     if (!url.searchParams.has("url") && !url.searchParams.has("q") && url.pathname !== "/") {
+      // First-class YouTube page routes: redirect directly into ?url=... so
+      // searching or clicking inside YouTube works even when browsers block
+      // third-party cookies or strip ?url= from Referer.
+      if (
+        url.pathname === "/results"
+        || url.pathname === "/watch" || url.pathname === "/watch/"
+        || url.pathname === "/playlist"
+        || url.pathname.startsWith("/shorts/")
+        || url.pathname.startsWith("/live/")
+        || url.pathname.startsWith("/feed/")
+        || url.pathname.startsWith("/channel/")
+        || url.pathname.startsWith("/c/")
+        || url.pathname.startsWith("/user/")
+        || url.pathname.startsWith("/@")
+      ) {
+        const ytDest = "https://www.youtube.com" + url.pathname + url.search;
+        return Response.redirect(url.origin + "/?url=" + encodeURIComponent(ytDest), 302);
+      }
+
       const ref = request.headers.get("Referer") || "";
       let refTarget = null;
       let refBase = url.origin + "/";
@@ -742,6 +765,14 @@ export default {
             if (co.protocol === "http:" || co.protocol === "https:") refTarget = co;
           } catch (e) {}
         }
+      }
+      if (!refTarget && (
+        url.pathname.startsWith("/youtubei/")
+        || url.pathname.startsWith("/s/")
+        || url.pathname.startsWith("/yts/")
+        || url.pathname.startsWith("/api/")
+      )) {
+        refTarget = new URL("https://www.youtube.com/");
       }
       if (!refTarget) {
         return new Response("Not found. Open pages through ?url=<encoded-target>.", { status: 404 });
