@@ -959,7 +959,7 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     } catch (e) {}
     var iframe = document.createElement("iframe");
     iframe.setAttribute("data-prometheus-embed", vid);
-    iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(vid)
+    iframe.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(vid)
       + "?rel=0&autoplay=1" + (startSec > 2 ? ("&start=" + startSec) : "");
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
     iframe.allowFullscreen = true;
@@ -1016,8 +1016,8 @@ function rewriteYouTubeHtml(bodyText, target, url) {
   // History.replaceState("/") to throw a cross-origin SecurityError and breaks
   // inline <svg><use href="#..."> icons.
   bodyText = bodyText
-    .replace(/(src|href)="(\/(?:s|yts)\/[^"]*)"/g, (_, attr, path) => `${attr}="${origin}${path}"`)
-    .replace(/(src|href)='(\/(?:s|yts)\/[^']*)'/g, (_, attr, path) => `${attr}='${origin}${path}'`);
+    .replace(/(src|href)="(\/(?:s|yts)\/[^"]*)"/g, (_, attr, path) => `${attr}="${selfBase}?url=${encodeURIComponent(origin + path)}"`)
+    .replace(/(src|href)='(\/(?:s|yts)\/[^']*)'/g, (_, attr, path) => `${attr}='${selfBase}?url=${encodeURIComponent(origin + path)}'`);
 
   if (/<head[^>]*>/i.test(bodyText)) {
     return bodyText.replace(/<head[^>]*>/i, (m) => m + shim);
