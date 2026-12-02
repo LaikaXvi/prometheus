@@ -380,7 +380,7 @@
     var oauthListEl = document.getElementById('oauth-list');
     var oauthStatusEl = document.getElementById('oauth-status');
 
-    var oauthState = { token: '', expiresAt: 0, channel: null, tab: 'subs' };
+    var oauthState = { mode: 'client', workerConfigured: false, workerSignedIn: false, token: '', expiresAt: 0, channel: null, tab: 'subs' };
     var oauthEditingId = false;
     var gisLoaderPromise = null;
 
@@ -1040,7 +1040,32 @@
     }
 
     function hasValidOAuthToken() {
+      if (oauthState.mode === 'worker') return !!oauthState.workerSignedIn;
       return !!(oauthState.token && oauthState.expiresAt && Date.now() < oauthState.expiresAt - 10000);
+    }
+
+    function checkWorkerOAuthSession() {
+      var b = base();
+      if (!b) return Promise.resolve(false);
+      return fetch(b + '/auth/session', { credentials: 'include' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) {
+          if (j && j.configured) {
+            oauthState.mode = 'worker';
+            oauthState.workerConfigured = true;
+            oauthState.workerSignedIn = !!j.authenticated;
+            oauthState.channel = j.profile || null;
+            renderOAuthUi();
+            if (oauthState.workerSignedIn) loadYouTubeTab(oauthState.tab);
+            return true;
+          }
+          oauthState.workerConfigured = false;
+          oauthState.workerSignedIn = false;
+          oauthState.mode = 'client';
+          renderOAuthUi();
+          return false;
+        })
+        .catch(function () { return false; });
     }
 
     function loadGisScript() {
@@ -1083,14 +1108,15 @@
       var cid = getGoogleClientId();
       if (oauthOriginHint) oauthOriginHint.textContent = location.origin;
       var signedIn = hasValidOAuthToken();
-      var showSetup = !cid || oauthEditingId;
+      var usingWorker = oauthState.mode === 'worker' && oauthState.workerConfigured;
+      var showSetup = !usingWorker && (!cid || oauthEditingId);
 
       oauthSetupEl.style.display = showSetup ? 'flex' : 'none';
       if (showSetup) oauthSetupEl.style.flexDirection = 'column';
       if (showSetup) oauthSetupEl.style.gap = '6px';
-      oauthConfigBtn.style.display = cid && !signedIn ? 'inline-block' : 'none';
+      oauthConfigBtn.style.display = (!usingWorker && cid && !signedIn) ? 'inline-block' : 'none';
       oauthConfigBtn.textContent = oauthEditingId ? 'Done' : 'Client ID';
-      oauthSignedOutEl.style.display = (cid && !signedIn && !oauthEditingId) ? 'block' : 'none';
+      oauthSignedOutEl.style.display = ((usingWorker || cid) && !signedIn && !oauthEditingId) ? 'block' : 'none';
       oauthSignedInEl.style.display = signedIn ? 'flex' : 'none';
       if (signedIn) {
         oauthSignedInEl.style.flexDirection = 'column';
@@ -1167,6 +1193,29 @@
       oauthListEl.innerHTML = '<div class="empty">Loading\u2026</div>';
       setOAuthStatus('');
 
+      if (oauthState.mode === 'worker' && oauthState.workerConfigured) {
+        var b = base();
+        fetch(b + '/auth/yt?tab=' + encodeURIComponent(oauthState.tab), { credentials: 'include' })
+          .then(function (r) {
+            return r.json().then(function (j) {
+              if (!r.ok) {
+                if (r.status === 401) {
+                  oauthState.workerSignedIn = false;
+                  renderOAuthUi();
+                }
+                throw new Error((j && j.error) || ('YouTube API error (' + r.status + ')'));
+              }
+              return (j && Array.isArray(j.items)) ? j.items : [];
+            });
+          })
+          .then(renderOAuthItems)
+          .catch(function (e) {
+            oauthListEl.innerHTML = '';
+            setOAuthStatus(e && e.message ? e.message : 'Failed to load YouTube data.', true);
+          });
+        return;
+      }
+
       var req;
       if (oauthState.tab === 'playlists') {
         req = ytApiGet('playlists?part=snippet&mine=true&maxResults=20').then(function (j) {
@@ -1229,6 +1278,12 @@
     }
 
     function startGoogleSignIn() {
+      if (oauthState.mode === 'worker' && oauthState.workerConfigured) {
+        var b = base();
+        setOAuthStatus('Opening Google sign-in\u2026');
+        window.open(b + '/auth/google', 'prometheus_oauth', 'width=520,height=640');
+        return;
+      }
       var cid = getGoogleClientId();
       if (!cid) {
         oauthEditingId = true;
@@ -1262,6 +1317,16 @@
     }
 
     function signOutGoogle() {
+      if (oauthState.mode === 'worker' && oauthState.workerConfigured) {
+        var b = base();
+        oauthState.workerSignedIn = false;
+        oauthState.channel = null;
+        oauthListEl.innerHTML = '';
+        setOAuthStatus('Signed out.');
+        renderOAuthUi();
+        fetch(b + '/auth/logout', { method: 'POST', credentials: 'include' }).catch(function () {});
+        return;
+      }
       var tok = oauthState.token;
       oauthState.token = '';
       oauthState.expiresAt = 0;
@@ -1300,6 +1365,18 @@
       });
     });
 
+    window.addEventListener('message', function (ev) {
+      var b = base();
+      if (!b || !ev || !ev.data || ev.data.prometheus !== 'oauth_done') return;
+      try { if (ev.origin !== new URL(b).origin) return; } catch (e) { return; }
+      if (ev.data.ok) {
+        setOAuthStatus('');
+        checkWorkerOAuthSession();
+      } else {
+        setOAuthStatus(ev.data.message || 'Google sign-in failed.', true);
+      }
+    });
+
     (function init() {
       var b = base();
       if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
@@ -1310,6 +1387,7 @@
       } else {
         renderOAuthUi();
       }
+      checkWorkerOAuthSession();
 
       var saved = loadPersisted();
       var u = new URLSearchParams(location.search).get('u');

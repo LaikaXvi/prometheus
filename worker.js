@@ -22,6 +22,357 @@ const STRIP_RES = new Set([
   "cross-origin-resource-policy", "permissions-policy",
 ]);
 
+// --- Host-scoped proxied cookie jar & Google OAuth 2.0 session helpers ---
+const YT_OAUTH_SCOPE = "openid email profile https://www.googleapis.com/auth/youtube.readonly";
+
+function parseCookies(cookieHeader) {
+  const map = new Map();
+  if (!cookieHeader) return map;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 1) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k) map.set(k, v);
+  }
+  return map;
+}
+
+function cookieHostKey(hostname) {
+  let h = (hostname || "").toLowerCase();
+  if (h === "youtu.be" || h === "youtube.com" || h.endsWith(".youtube.com")) return "youtube_com";
+  h = h.replace(/^www\./, "").replace(/[^a-z0-9]/g, "_");
+  return h.slice(0, 48) || "site";
+}
+
+function buildUpstreamCookieHeader(request, targetHostname) {
+  const cookies = parseCookies(request.headers.get("Cookie") || "");
+  const prefix = "pck_" + cookieHostKey(targetHostname) + "__";
+  const pairs = [];
+  let hasSocs = false;
+  let hasConsent = false;
+  for (const [k, v] of cookies) {
+    if (!k.startsWith(prefix)) continue;
+    const rawName = k.slice(prefix.length);
+    if (!rawName) continue;
+    const ln = rawName.toLowerCase();
+    if (ln === "socs") hasSocs = true;
+    if (ln === "consent") hasConsent = true;
+    pairs.push(rawName + "=" + v);
+  }
+  if (isYouTubeHost(targetHostname)) {
+    if (!hasSocs) pairs.push("SOCS=CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg");
+    if (!hasConsent) pairs.push("CONSENT=YES+cb");
+  }
+  return pairs.join("; ");
+}
+
+function getSetCookieList(headers) {
+  if (typeof headers.getSetCookie === "function") {
+    try { return headers.getSetCookie(); } catch (e) {}
+  }
+  const out = [];
+  for (const [k, v] of headers) {
+    if (k.toLowerCase() === "set-cookie") out.push(v);
+  }
+  return out;
+}
+
+function appendProxiedSetCookies(upstreamHeaders, outHeaders, targetHostname) {
+  const list = getSetCookieList(upstreamHeaders);
+  if (!list.length) return;
+  const prefix = "pck_" + cookieHostKey(targetHostname) + "__";
+  for (const raw of list) {
+    const parts = raw.split(";").map((p) => p.trim()).filter(Boolean);
+    if (!parts.length) continue;
+    const eq = parts[0].indexOf("=");
+    if (eq < 1) continue;
+    const name = parts[0].slice(0, eq).trim();
+    const val = parts[0].slice(eq + 1).trim();
+    if (!name || name.startsWith("prometheus_") || name.startsWith("pck_")) continue;
+    const keptAttrs = [];
+    for (let i = 1; i < parts.length; i++) {
+      const low = parts[i].toLowerCase();
+      if (low.startsWith("domain=") || low.startsWith("path=") || low.startsWith("samesite=") || low === "secure" || low === "partitioned") {
+        continue;
+      }
+      keptAttrs.push(parts[i]);
+    }
+    const rewritten = `${prefix}${name}=${val}`
+      + (keptAttrs.length ? `; ${keptAttrs.join("; ")}` : "")
+      + "; Path=/; SameSite=None; Secure";
+    try { outHeaders.append("Set-Cookie", rewritten); } catch (e) {}
+  }
+}
+
+function b64uEncode(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64uDecode(str) {
+  const pad = str.length % 4 ? "=".repeat(4 - (str.length % 4)) : "";
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function getSessionCryptoKey(env) {
+  const secret = (env && (env.SESSION_SECRET || env.GOOGLE_CLIENT_SECRET)) || "";
+  if (!secret) return null;
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("prometheus-session-v1:" + secret));
+  return crypto.subtle.importKey("raw", hash, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function sealSession(obj, env) {
+  const key = await getSessionCryptoKey(env);
+  if (!key) return null;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plain = new TextEncoder().encode(JSON.stringify(obj));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain));
+  const combined = new Uint8Array(iv.length + ct.length);
+  combined.set(iv, 0);
+  combined.set(ct, iv.length);
+  return b64uEncode(combined);
+}
+
+async function unsealSession(token, env) {
+  if (!token) return null;
+  const key = await getSessionCryptoKey(env);
+  if (!key) return null;
+  try {
+    const raw = b64uDecode(token);
+    if (raw.length < 13) return null;
+    const iv = raw.slice(0, 12);
+    const ct = raw.slice(12);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+    return JSON.parse(new TextDecoder().decode(plain));
+  } catch (e) {
+    return null;
+  }
+}
+
+function corsCredHeaders(request) {
+  const origin = request.headers.get("Origin");
+  const h = new Headers();
+  if (origin) {
+    h.set("Access-Control-Allow-Origin", origin);
+    h.set("Access-Control-Allow-Credentials", "true");
+    h.set("Vary", "Origin");
+  } else {
+    h.set("Access-Control-Allow-Origin", "*");
+  }
+  return h;
+}
+
+function oauthConfigured(env) {
+  return !!(env && env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+}
+
+async function getActiveOAuthSession(request, env) {
+  const cookies = parseCookies(request.headers.get("Cookie") || "");
+  const raw = cookies.get("prometheus_session");
+  if (!raw) return { session: null, refreshedCookie: null };
+  const sess = await unsealSession(raw, env);
+  if (!sess || !sess.access_token) return { session: null, refreshedCookie: null };
+  if (sess.expires_at && Date.now() < sess.expires_at - 60000) {
+    return { session: sess, refreshedCookie: null };
+  }
+  if (!sess.refresh_token || !oauthConfigured(env)) {
+    return { session: null, refreshedCookie: null };
+  }
+  try {
+    const body = new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      refresh_token: sess.refresh_token,
+      grant_type: "refresh_token",
+    });
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+    const j = await r.json();
+    if (!r.ok || !j.access_token) return { session: null, refreshedCookie: null };
+    const updated = {
+      ...sess,
+      access_token: j.access_token,
+      expires_at: Date.now() + ((parseInt(j.expires_in, 10) || 3500) * 1000),
+    };
+    const sealed = await sealSession(updated, env);
+    const cookieStr = sealed ? `prometheus_session=${sealed}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=2592000` : null;
+    return { session: updated, refreshedCookie: cookieStr };
+  } catch (e) {
+    return { session: null, refreshedCookie: null };
+  }
+}
+
+async function handleAuthRoutes(request, url, env) {
+  const p = url.pathname;
+  if (p === "/auth/google") {
+    if (!oauthConfigured(env)) {
+      const setupHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Configure Google OAuth - Prometheus</title><style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:32px;display:flex;justify-content:center}.card{max-width:560px;background:#0e160e;border:1px solid #1f5c2e;border-radius:12px;padding:24px}h1{color:#4ade80;font-size:20px;margin:0 0 12px}code{background:#162616;padding:2px 6px;border-radius:4px;word-break:break-all}ol{line-height:1.7;padding-left:20px}</style></head><body><div class="card"><h1>Google OAuth Worker Secrets Not Set</h1><p>To enable server-side Google OAuth sessions on this Worker:</p><ol><li>In Google Cloud Console, enable <strong>YouTube Data API v3</strong> and create a Web OAuth Client ID.</li><li>Add Authorized Redirect URI: <code>${escHtml(url.origin + "/auth/callback")}</code></li><li>Add Worker secrets <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> in Cloudflare Workers (or via <code>wrangler secret put</code>).</li></ol></div></body></html>`;
+      return new Response(setupHtml, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    const state = b64uEncode(crypto.getRandomValues(new Uint8Array(24)));
+    const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    authUrl.searchParams.set("client_id", env.GOOGLE_CLIENT_ID);
+    authUrl.searchParams.set("redirect_uri", url.origin + "/auth/callback");
+    authUrl.searchParams.set("response_type", "code");
+    authUrl.searchParams.set("scope", YT_OAUTH_SCOPE);
+    authUrl.searchParams.set("access_type", "offline");
+    authUrl.searchParams.set("prompt", "consent");
+    authUrl.searchParams.set("state", state);
+    const h = new Headers();
+    h.set("Location", authUrl.toString());
+    h.append("Set-Cookie", `prometheus_oauth_state=${state}; HttpOnly; Secure; SameSite=Lax; Path=/auth; Max-Age=600`);
+    return new Response(null, { status: 302, headers: h });
+  }
+
+  if (p === "/auth/callback") {
+    if (!oauthConfigured(env)) return new Response("OAuth not configured.", { status: 500 });
+    const errParam = url.searchParams.get("error");
+    const code = url.searchParams.get("code") || "";
+    const state = url.searchParams.get("state") || "";
+    const cookies = parseCookies(request.headers.get("Cookie") || "");
+    const expectedState = cookies.get("prometheus_oauth_state") || "";
+    const donePage = (ok, msg) => {
+      const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Prometheus Sign-In</title><style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px}.card{max-width:420px;background:#0e160e;border:1px solid #1f5c2e;border-radius:12px;padding:24px;text-align:center}h1{color:${ok ? "#4ade80" : "#fca5a5"};font-size:18px;margin:0 0 8px}p{font-size:13px;color:#a9cfa9}</style></head><body><div class="card"><h1>${ok ? "Signed in to YouTube" : "Sign-in failed"}</h1><p>${escHtml(msg)}</p><script>try{if(window.opener){window.opener.postMessage({prometheus:"oauth_done",ok:${ok ? "true" : "false"},message:${safeJsonForScript(msg)}},"*");setTimeout(function(){window.close()},600);}}catch(e){}</script></div></body></html>`;
+      return html;
+    };
+    if (errParam || !code || !state || state !== expectedState) {
+      return new Response(donePage(false, errParam || "Invalid or expired OAuth state."), {
+        status: 400,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    try {
+      const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code,
+          client_id: env.GOOGLE_CLIENT_ID,
+          client_secret: env.GOOGLE_CLIENT_SECRET,
+          redirect_uri: url.origin + "/auth/callback",
+          grant_type: "authorization_code",
+        }).toString(),
+      });
+      const tok = await tokenRes.json();
+      if (!tokenRes.ok || !tok.access_token) {
+        return new Response(donePage(false, tok.error_description || tok.error || "Token exchange failed."), {
+          status: 400,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      let profile = { title: "YouTube Account", handle: "Connected via Google OAuth", avatar: "" };
+      try {
+        const chRes = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", {
+          headers: { "Authorization": "Bearer " + tok.access_token },
+        });
+        if (chRes.ok) {
+          const chJson = await chRes.json();
+          const ch = chJson && Array.isArray(chJson.items) && chJson.items[0];
+          if (ch && ch.snippet) {
+            profile = {
+              title: ch.snippet.title || profile.title,
+              handle: ch.snippet.customUrl || profile.handle,
+              avatar: (ch.snippet.thumbnails && ch.snippet.thumbnails.default && ch.snippet.thumbnails.default.url) || "",
+            };
+          }
+        }
+      } catch (e) {}
+      const sessObj = {
+        access_token: tok.access_token,
+        refresh_token: tok.refresh_token || "",
+        expires_at: Date.now() + ((parseInt(tok.expires_in, 10) || 3500) * 1000),
+        profile,
+      };
+      const sealed = await sealSession(sessObj, env);
+      const h = new Headers({ "content-type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      h.append("Set-Cookie", "prometheus_oauth_state=; HttpOnly; Secure; SameSite=Lax; Path=/auth; Max-Age=0");
+      if (sealed) {
+        h.append("Set-Cookie", `prometheus_session=${sealed}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=2592000`);
+      }
+      return new Response(donePage(true, "You can close this window and return to Prometheus."), { status: 200, headers: h });
+    } catch (e) {
+      return new Response(donePage(false, "OAuth callback failed."), { status: 500, headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+  }
+
+  if (p === "/auth/session") {
+    const h = corsCredHeaders(request);
+    h.set("content-type", "application/json; charset=utf-8");
+    h.set("Cache-Control", "no-store");
+    const configured = oauthConfigured(env);
+    if (!configured) {
+      return new Response(JSON.stringify({ configured: false, authenticated: false, profile: null }), { status: 200, headers: h });
+    }
+    const { session, refreshedCookie } = await getActiveOAuthSession(request, env);
+    if (refreshedCookie) h.append("Set-Cookie", refreshedCookie);
+    return new Response(JSON.stringify({
+      configured: true,
+      authenticated: !!session,
+      profile: session ? (session.profile || null) : null,
+    }), { status: 200, headers: h });
+  }
+
+  if (p === "/auth/yt") {
+    const h = corsCredHeaders(request);
+    h.set("content-type", "application/json; charset=utf-8");
+    h.set("Cache-Control", "no-store");
+    const { session, refreshedCookie } = await getActiveOAuthSession(request, env);
+    if (refreshedCookie) h.append("Set-Cookie", refreshedCookie);
+    if (!session) {
+      return new Response(JSON.stringify({ error: "Not signed in." }), { status: 401, headers: h });
+    }
+    const tab = url.searchParams.get("tab") || "subs";
+    let endpoint = "subscriptions?part=snippet&mine=true&maxResults=25&order=alphabetical";
+    if (tab === "playlists") endpoint = "playlists?part=snippet&mine=true&maxResults=20";
+    else if (tab === "liked") endpoint = "videos?part=snippet&myRating=like&maxResults=20";
+    try {
+      const yr = await fetch("https://www.googleapis.com/youtube/v3/" + endpoint, {
+        headers: { "Authorization": "Bearer " + session.access_token },
+      });
+      const yj = await yr.json();
+      if (!yr.ok) {
+        return new Response(JSON.stringify({ error: (yj && yj.error && yj.error.message) || ("YouTube API error " + yr.status) }), { status: yr.status, headers: h });
+      }
+      const items = (yj.items || []).map((it) => {
+        const sn = it.snippet || {};
+        const thumb = (sn.thumbnails && sn.thumbnails.default && sn.thumbnails.default.url) || "";
+        if (tab === "playlists") {
+          return { title: sn.title || "Playlist", sub: "Playlist", url: "https://www.youtube.com/playlist?list=" + encodeURIComponent(it.id), thumb };
+        }
+        if (tab === "liked") {
+          return { title: sn.title || "Video", sub: sn.channelTitle || "Liked video", url: "https://www.youtube.com/watch?v=" + encodeURIComponent(it.id), thumb };
+        }
+        const chId = sn.resourceId && sn.resourceId.channelId;
+        return { title: sn.title || "Channel", sub: "Subscribed channel", url: chId ? ("https://www.youtube.com/channel/" + encodeURIComponent(chId)) : "https://www.youtube.com/", thumb };
+      });
+      return new Response(JSON.stringify({ items }), { status: 200, headers: h });
+    } catch (e) {
+      return new Response(JSON.stringify({ error: "Failed to query YouTube API." }), { status: 502, headers: h });
+    }
+  }
+
+  if (p === "/auth/logout") {
+    const h = corsCredHeaders(request);
+    h.set("content-type", "application/json; charset=utf-8");
+    const { session } = await getActiveOAuthSession(request, env);
+    if (session && session.access_token) {
+      fetch("https://oauth2.googleapis.com/revoke?token=" + encodeURIComponent(session.access_token), { method: "POST" }).catch(() => {});
+    }
+    h.append("Set-Cookie", "prometheus_session=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0");
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: h });
+  }
+
+  return null;
+}
+
 // A DDG bot-check ("anomaly" captcha) can never complete through the proxy:
 // its images/cookies/tokens belong to the Worker's egress session, so serve
 // our own interstitial instead of a broken captcha.
@@ -509,6 +860,7 @@ function rewriteYouTubeHtml(bodyText, target, url) {
 
   function findPlayerHost() {
     var sels = [
+      "#player-container-outer",
       "#player-container-inner",
       "#movie_player",
       "ytd-player #container",
@@ -607,7 +959,7 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     } catch (e) {}
     var iframe = document.createElement("iframe");
     iframe.setAttribute("data-prometheus-embed", vid);
-    iframe.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(vid)
+    iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(vid)
       + "?rel=0&autoplay=1" + (startSec > 2 ? ("&start=" + startSec) : "");
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
     iframe.allowFullscreen = true;
@@ -770,17 +1122,18 @@ function rewriteSearchHtml(bodyText, targetBase, url) {
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
-          "Access-Control-Allow-Headers": request.headers.get("Access-Control-Request-Headers") || "*",
-          "Access-Control-Max-Age": "86400",
-        },
-      });
+      const h = corsCredHeaders(request);
+      h.set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
+      h.set("Access-Control-Allow-Headers", request.headers.get("Access-Control-Request-Headers") || "*");
+      h.set("Access-Control-Max-Age", "86400");
+      return new Response(null, { status: 204, headers: h });
     }
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/auth/")) {
+      const authRes = await handleAuthRoutes(request, url, env);
+      if (authRes) return authRes;
+    }
 
     if (url.pathname === "/__prometheus_clear") {
       const clearHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Clear Storage</title></head><body><script>(async function(){
@@ -983,6 +1336,8 @@ export default {
         if (HOP_HEADERS.has(lk) || STRIP_REQ.has(lk) || lk === "cookie") continue;
         try { fwd.set(k, v); } catch (e) {}
       }
+      const subCookie = buildUpstreamCookieHeader(request, sub.hostname);
+      if (subCookie) fwd.set("Cookie", subCookie);
       fwd.set("Referer", refTarget.toString());
       if (!["GET", "HEAD"].includes(request.method) || isYouTubeHost(sub.hostname)) {
         fwd.set("Origin", sub.origin);
@@ -1004,6 +1359,7 @@ export default {
         try { abs = new URL(sloc, sub).toString(); } catch { abs = sloc; }
         const out = new Headers();
         out.set("location", refBase + "?url=" + encodeURIComponent(abs));
+        appendProxiedSetCookies(subUp.headers, out, sub.hostname);
         return new Response(null, { status: subUp.status, headers: out });
       }
       const outH = new Headers();
@@ -1013,6 +1369,7 @@ export default {
         if (lk === "set-cookie" || lk === "content-length") continue;
         try { outH.append(k, v); } catch (e) {}
       }
+      appendProxiedSetCookies(subUp.headers, outH, sub.hostname);
       outH.set("Access-Control-Allow-Origin", "*");
       return new Response(subUp.body, { status: subUp.status, headers: outH });
     }
@@ -1038,8 +1395,9 @@ export default {
     if (!["GET", "HEAD"].includes(request.method) || isYouTubeHost(target.hostname)) {
       headers.set("Origin", target.origin);
     }
-    if (isYouTubeHost(target.hostname)) {
-      headers.set("Cookie", "SOCS=CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb");
+    const upCookie = buildUpstreamCookieHeader(request, target.hostname);
+    if (upCookie) {
+      headers.set("Cookie", upCookie);
     }
     if (!headers.has("Accept-Language")) {
       headers.set("Accept-Language", "en-US,en;q=0.9");
@@ -1058,7 +1416,7 @@ export default {
       return new Response("Upstream fetch failed: " + (e && e.message ? e.message : e), { status: 502 });
     }
 
-    // Rewrite redirects to stay inside the proxy.
+    // Rewrite redirects to stay inside the proxy while preserving session cookies.
     const loc = upstream.headers.get("location");
     if (loc && upstream.status >= 300 && upstream.status < 400) {
       let abs;
@@ -1066,6 +1424,7 @@ export default {
       const selfBase = url.origin + url.pathname;
       const out = new Headers();
       out.set("location", selfBase + "?url=" + encodeURIComponent(abs));
+      appendProxiedSetCookies(upstream.headers, out, target.hostname);
       return new Response(null, { status: upstream.status, headers: out });
     }
 
@@ -1073,9 +1432,10 @@ export default {
     for (const [k, v] of upstream.headers) {
       const lk = k.toLowerCase();
       if (HOP_HEADERS.has(lk) || STRIP_RES.has(lk)) continue;
-      if (lk === "set-cookie") continue; // do not leak upstream cookies
+      if (lk === "set-cookie") continue;
       try { outHeaders.append(k, v); } catch { /* skip */ }
     }
+    appendProxiedSetCookies(upstream.headers, outHeaders, target.hostname);
     const ctype = (upstream.headers.get("content-type") || "").toLowerCase();
     if (ctype.includes("text/html")) {
       let bodyText = await upstream.text();
