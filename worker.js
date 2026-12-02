@@ -1263,10 +1263,12 @@ function extractYtSearchItems(html) {
   const re = /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/g;
   const unq = (x) => { try { return JSON.parse('"' + x + '"'); } catch (e) { return x; } };
   let m;
-  while ((m = re.exec(html)) && out.length < 20) {
+  while ((m = re.exec(html)) && out.length < 25) {
     const id = m[1];
     if (seen.has(id)) continue;
-    const slice = html.slice(m.index, m.index + 2500);
+    let sliceEnd = html.indexOf('"videoRenderer":{"videoId"', m.index + 50);
+    if (sliceEnd < 0 || sliceEnd - m.index > 15000) sliceEnd = m.index + 15000;
+    const slice = html.slice(m.index, sliceEnd);
     const t = slice.match(/"title":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/);
     if (!t) continue;
     const title = unq(t[1]);
@@ -1279,15 +1281,37 @@ function extractYtSearchItems(html) {
     const vc = slice.match(/"viewCountText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
     if (vc) views = unq(vc[1]).slice(0, 60);
     let dur = "";
-    const ln = slice.match(/"lengthText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
-    if (ln) dur = unq(ln[1]).slice(0, 20);
+    const li = slice.indexOf('"lengthText":');
+    if (li >= 0) {
+      const lm = slice.slice(li, li + 500).match(/"simpleText":"((?:[^"\\]|\\.)*)"/);
+      if (lm) dur = unq(lm[1]).slice(0, 20);
+    }
     let thumb = "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg";
     const th = slice.match(/"url":"(https:\/\/i\.ytimg\.com\/vi\/[^"]+)"/);
     if (th) thumb = unq(th[1]);
-    out.push({ url: "https://www.youtube.com/watch?v=" + id, title: title.slice(0, 120), desc: "", dur, views, ch, thumb });
+    let avatar = "";
+    const av = slice.match(/"channelThumbnailWithLinkRenderer":\{"thumbnail":\{"thumbnails":\[{"url":"((?:[^"\\]|\\.)*)"/);
+    if (av) avatar = unq(av[1]).replace(/\/s\d+(-c)?\//, "/s88-c/");
+    let published = "";
+    const pt = slice.match(/"publishedTimeText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
+    if (pt) published = unq(pt[1]).slice(0, 40);
+    const ob = slice.match(/"ownerBadges":\[.{0,600}?BADGE_STYLE_TYPE_VERIFIED/);
+    const verified = !!ob;
+    const live = /"label":"LIVE"|"style":"LIVE"/.test(slice.slice(0, 1200));
+    let desc = "";
+    const di = slice.indexOf('"descriptionSnippet"');
+    if (di >= 0) {
+      const parts = [];
+      const seg = slice.slice(di, di + 900);
+      const rm = seg.matchAll(/"text":"((?:[^"\\]|\\.)*)"/g);
+      for (const r of rm) { parts.push(unq(r[1])); if (parts.join(" ").length > 220) break; }
+      desc = parts.join(" ").slice(0, 240);
+    }
+    out.push({ url: "https://www.youtube.com/watch?v=" + id, title: title.slice(0, 120), desc, dur, views, ch, thumb, avatar, published, verified, live });
   }
   return out;
 }
+
 function hasYtVideos(html) {
   const m = html.match(/"videoRenderer":\{"videoId":"[A-Za-z0-9_-]{11}"/g);
   return (m ? m.length : 0) >= 3;
@@ -1338,32 +1362,79 @@ function youTubeHomePage(url) {
     + `</div></div><script>try{parent.postMessage({prometheus:"nav",home:false,title:"YouTube - Prometheus",url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
 }
-function youTubeGridPage(items, qq, url) {
+function youTubeGridPage(items, qq, url, estTotal, sourceLabel) {
   const selfBase = url.origin + url.pathname;
-  const cards = items.map((it) =>
-    `<a class="yt" href="${escHtml(selfBase + "?url=" + encodeURIComponent(it.url))}">`
-    + `<span class="th">${it.thumb ? `<img loading="lazy" src="${escHtml(it.thumb)}">` : ""}${it.dur ? `<span class="du">${escHtml(it.dur)}</span>` : ""}</span>`
-    + `<span class="ti">${escHtml(it.title)}</span>`
-    + `<span class="me">${escHtml([it.ch, it.views ? it.views + " views" : ""].filter(Boolean).join(" \u2022 "))}</span></a>`).join("");
+  const ytHome = selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/");
+  const sp = url.searchParams.get("sp") || "";
+  const chip = (label, val) => {
+    const active = (val === "" && !sp) || (val !== "" && sp.indexOf(val.split("=")[1].slice(0, 6)) === 0);
+    const href = selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/results?search_query=" + encodeURIComponent(qq) + (val ? "&" + val : ""));
+    return `<a class="chip${active ? " on" : ""}" href="${escHtml(href)}">${label}</a>`;
+  };
+  const rows = items.map((it) =>
+    `<a class="row" href="${escHtml(selfBase + "?url=" + encodeURIComponent(it.url))}">`
+    + `<span class="th">${it.thumb ? `<img loading="lazy" src="${escHtml(it.thumb)}" alt="">` : ""}`
+    + (it.live ? `<span class="du live">LIVE</span>` : (it.dur ? `<span class="du">${escHtml(it.dur)}</span>` : "")) + `</span>`
+    + `<span class="in"><span class="ti">${escHtml(it.title)}</span>`
+    + `<span class="meta">${escHtml([it.views, it.published].filter(Boolean).join(" \u2022 "))}</span>`
+    + `<span class="ch">${it.avatar ? `<img class="av" loading="lazy" src="${escHtml(it.avatar)}" alt="">` : `<span class="av0"></span>`}<span>${escHtml(it.ch)}${it.verified ? " \u2713" : ""}</span></span>`
+    + (it.desc ? `<span class="de">${escHtml(it.desc)}</span>` : "") + `</span></a>`).join("");
+  const range = items.length ? `<div class="est">${estTotal ? "About " + escHtml(Number(estTotal).toLocaleString("en-US")) + " results" : ""}${sourceLabel && sourceLabel !== "YouTube" ? " &middot; via " + escHtml(sourceLabel) : ""}</div>` : "";
   const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>${escHtml(qq)} - YouTube - Prometheus</title>`
-    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
-    + chromeCss()
-    + `.wrap{max-width:900px;margin:0 auto}.grid{display:grid;grid-template-columns:1fr;gap:20px}`
-    + `@media(min-width:700px){.grid{grid-template-columns:1fr 1fr}}`
-    + `a.yt{display:block;text-decoration:none;color:#c9e6c9}`
-    + `.th{position:relative;display:block;border-radius:10px;overflow:hidden;border:1px solid #1f5c2e;background:#000}`
-    + `.th img{width:100%;display:block;aspect-ratio:16/9;object-fit:cover}`
-    + `.du{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.8);color:#fff;font-size:12px;padding:2px 6px;border-radius:4px}`
-    + `.ti{display:block;color:#e6f5e6;font-size:15px;font-weight:600;margin:8px 0 2px;line-height:1.4}`
-    + `.me{display:block;color:#6a9a6a;font-size:12px}</style></head>`
-    + `<body><div class="wrap">${homeBar(selfBase, "")}`
-    + `<div class="grid">${cards || "<p>No video results found.</p>"}</div>`
-    + `<div class="src">Video results via Brave, rendered inside the proxy. Links open inside the proxy.</div>`
-    + `</div><script>try{parent.postMessage({prometheus:"nav",home:false,title:${safeJsonForScript(qq + " - YouTube - Prometheus")},url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
+    + `<style>html,body{background:#0f0f0f;color:#f1f1f1;font-family:Roboto,Arial,sans-serif;margin:0;padding:0}`
+    + `.mh{position:sticky;top:0;z-index:20;background:#0f0f0f;display:flex;align-items:center;gap:16px;padding:0 16px;height:56px}`
+    + `.mh .burger{color:#f1f1f1;text-decoration:none;font-size:20px;padding:8px}`
+    + `.mh .logo{display:flex;align-items:center;gap:5px;text-decoration:none;flex:none}`
+    + `.mh .play{width:30px;height:21px;background:#f03;border-radius:6px;position:relative;flex:none}`
+    + `.mh .play:after{content:"";position:absolute;left:12px;top:5px;border-left:9px solid #fff;border-top:5.5px solid transparent;border-bottom:5.5px solid transparent}`
+    + `.mh .word{color:#f1f1f1;font-weight:700;font-size:18px;letter-spacing:-.5px}`
+    + `.mh form{flex:1;display:flex;justify-content:center}`
+    + `.mh .sbox{display:flex;flex:1;max-width:640px}`
+    + `.mh input{flex:1;background:#121212;border:1px solid #303030;border-right:0;border-radius:20px 0 0 20px;color:#f1f1f1;font-size:15px;padding:9px 16px;outline:none;min-width:0}`
+    + `.mh input:focus{border-color:#1c62b9}`
+    + `.mh button{background:#222;border:1px solid #303030;border-radius:0 20px 20px 0;color:#f1f1f1;font-size:16px;padding:0 22px;cursor:pointer}`
+    + `.mh .ric{color:#f1f1f1;text-decoration:none;font-size:18px;padding:8px;flex:none}`
+    + `.mh .avp{width:30px;height:30px;border-radius:50%;background:#4ade80;color:#062b15;font-weight:800;display:flex;align-items:center;justify-content:center;text-decoration:none;flex:none;font-size:15px}`
+    + `.chips{position:sticky;top:56px;z-index:19;background:#0f0f0f;display:flex;gap:10px;padding:10px 24px;border-bottom:1px solid #272727;overflow-x:auto}`
+    + `.chip{background:#272727;color:#f1f1f1;text-decoration:none;font-size:13px;font-weight:500;padding:7px 12px;border-radius:8px;white-space:nowrap;flex:none}`
+    + `.chip.on{background:#f1f1f1;color:#0f0f0f}`
+    + `.body{display:flex;max-width:1280px;margin:0 auto}`
+    + `.rail{width:72px;flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0}`
+    + `.rail a{display:flex;flex-direction:column;align-items:center;gap:5px;color:#f1f1f1;text-decoration:none;font-size:10px;padding:12px 0;width:64px;border-radius:10px}`
+    + `.rail a:hover{background:#272727}`
+    + `.rail .gi{font-size:19px;line-height:1}`
+    + `.col{flex:1;min-width:0;padding:16px 24px 40px}`
+    + `.est{color:#aaa;font-size:12px;margin:2px 0 14px}`
+    + `.row{display:flex;gap:14px;text-decoration:none;color:#f1f1f1;margin-bottom:22px}`
+    + `.th{position:relative;flex:none;width:min(360px,38vw);border-radius:12px;overflow:hidden;background:#000;aspect-ratio:16/9;align-self:flex-start}`
+    + `.th img{width:100%;height:100%;object-fit:cover;display:block}`
+    + `.du{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.8);color:#fff;font-size:12px;padding:2px 5px;border-radius:4px;font-weight:500}`
+    + `.du.live{background:#c00}`
+    + `.ti{display:block;color:#f1f1f1;font-size:16px;font-weight:400;line-height:1.4;margin-bottom:5px}`
+    + `.meta{display:block;color:#aaa;font-size:12px;margin-bottom:8px}`
+    + `.ch{display:flex;align-items:center;gap:8px;color:#aaa;font-size:12px;margin-bottom:8px}`
+    + `.av{width:24px;height:24px;border-radius:50%;object-fit:cover;flex:none}`
+    + `.av0{width:24px;height:24px;border-radius:50%;background:#333;flex:none}`
+    + `.de{display:block;color:#aaa;font-size:12px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}`
+    + `@media(max-width:640px){.rail{display:none}.mh .word{display:none}.row{flex-direction:column}.th{width:100%}}</style></head>`
+    + `<body><header class="mh"><a class="burger" href="${escHtml(ytHome)}" title="Menu">&#9776;</a>`
+    + `<a class="logo" href="${escHtml(ytHome)}" title="YouTube home"><span class="play"></span><span class="word">YouTube</span></a>`
+    + `<form action="${escHtml(selfBase)}" method="get"><div class="sbox"><input name="ytq" value="${escHtml(qq)}" autocomplete="off" aria-label="Search"><button type="submit" title="Search">&#128269;</button></div></form>`
+    + `<a class="ric" href="${escHtml(ytHome)}" title="Upload">&#8593;</a><a class="ric" href="${escHtml(ytHome)}" title="Notifications">&#128276;</a>`
+    + `<a class="avp" href="${escHtml(url.origin + "/")}" title="Prometheus home">P</a></header>`
+    + `<div class="chips">${chip("All", "")}${chip("Videos", "sp=EgIQAQ%3D%3D")}${chip("Channels", "sp=EgIQAg%3D%3D")}${chip("Playlists", "sp=EgIQAw%3D%3D")}</div>`
+    + `<div class="body"><nav class="rail">`
+    + `<a href="${escHtml(ytHome)}"><span class="gi">&#8962;</span><span>Home</span></a>`
+    + `<a href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/feed/trending"))}"><span class="gi">&#9889;</span><span>Trending</span></a>`
+    + `<a href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/feed/subscriptions"))}"><span class="gi">&#9783;</span><span>Subs</span></a>`
+    + `<a href="${escHtml(url.origin + "/")}"><span class="gi">P</span><span>You</span></a></nav>`
+    + `<main class="col">${range}<div class="list">${rows || "<p>No video results found.</p>"}</div></main></div>`
+    + `<script>try{parent.postMessage({prometheus:"nav",home:false,title:${safeJsonForScript(qq + " - YouTube")},url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
 }
+
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
@@ -1746,11 +1817,17 @@ export default {
           return youTubeHomePage(url);
         }
         if (yq) {
-          const uitems = extractYtSearchItems(bodyText);
-          if (uitems.length) return youTubeGridPage(uitems, yq, url);
+          const sp = target.searchParams.get("sp") || "";
+          const videoOnly = sp === "" || sp.indexOf("EgIQAQ") === 0;
+          const em = bodyText.match(/"estimatedResults":"(\d+)"/);
+          const est = em ? em[1] : "";
+          if (videoOnly) {
+            const uitems = extractYtSearchItems(bodyText);
+            if (uitems.length) return youTubeGridPage(uitems, yq, url, est, "YouTube");
+          }
           if (env && env.BRAVE_KEY) {
             const vitems = await braveVideos(yq, env, 20);
-            if (vitems.length) return youTubeGridPage(vitems.slice(0, 20), yq, url);
+            if (vitems.length) return youTubeGridPage(vitems.slice(0, 20).map((v) => Object.assign({ avatar: "", published: "", verified: false, live: false }, v)), yq, url, "", "Brave");
           }
         }
       }
