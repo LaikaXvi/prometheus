@@ -31,22 +31,55 @@ const STRIP_RES = new Set([
 // everything stays inside the proxy.
 // Brave Search API: official JSON, own index, no scraping or bot-walls.
 // Needs a free API key stored as a Worker secret named BRAVE_KEY.
+function ytThumbFromUrl(u) {
+  try {
+    const t = new URL(u);
+    const h = t.hostname.toLowerCase();
+    let id = null;
+    if (h === "youtu.be") id = (t.pathname.split("/")[1] || "").trim();
+    else if (h === "youtube.com" || h === "www.youtube.com" || h === "m.youtube.com") {
+      if ((t.pathname === "/watch" || t.pathname === "/watch/") && t.searchParams.has("v")) {
+        id = t.searchParams.get("v") || "";
+      } else {
+        for (const p of ["/shorts/", "/live/", "/embed/"]) {
+          if (t.pathname.startsWith(p)) {
+            id = t.pathname.slice(p.length).split("/")[0];
+            break;
+          }
+        }
+      }
+    }
+    return (id && /^[A-Za-z0-9_-]{11}$/.test(id)) ? ("https://i.ytimg.com/vi/" + id + "/mqdefault.jpg") : "";
+  } catch (e) { return ""; }
+}
 async function braveSearch(qq, url, env, page) {
   const ctrl = new AbortController();
   const to = setTimeout(() => ctrl.abort(), 12000);
   try {
-    const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=9&offset=" + ((page - 1) * 9) + "&safesearch=moderate&text_decorations=false&result_filter=web", {
+    const r = await fetch("https://api.search.brave.com/res/v1/web/search?q=" + encodeURIComponent(qq) + "&count=9&offset=" + ((page - 1) * 9) + "&safesearch=moderate&text_decorations=false&extra_snippets=true&result_filter=web", {
       headers: { "Accept": "application/json", "X-Subscription-Token": env.BRAVE_KEY },
       signal: ctrl.signal,
     });
     if (!r.ok) return null;
     const j = await r.json();
     const raw = (j && j.web && Array.isArray(j.web.results)) ? j.web.results : [];
-    const items = raw.filter((x) => x && typeof x.url === "string").map((x) => ({
-      url: x.url,
-      title: String(x.title || x.url).slice(0, 150),
-      desc: String(x.description || "").slice(0, 300),
-    }));
+    const items = raw.filter((x) => x && typeof x.url === "string").map((x) => {
+      const extra = Array.isArray(x.extra_snippets) && x.extra_snippets.length ? String(x.extra_snippets[0]) : "";
+      const desc = String(x.description || extra || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim().slice(0, 300);
+      const thumb = (x.thumbnail && typeof x.thumbnail.src === "string" && /^https?:\/\//.test(x.thumbnail.src))
+        ? x.thumbnail.src
+        : ytThumbFromUrl(x.url);
+      const icon = (x.profile && typeof x.profile.img === "string" && /^https?:\/\//.test(x.profile.img)) ? x.profile.img : "";
+      const age = typeof x.age === "string" ? x.age.slice(0, 40) : "";
+      return {
+        url: x.url,
+        title: String(x.title || x.url).slice(0, 150),
+        desc,
+        thumb,
+        icon,
+        age,
+      };
+    });
     if (!items.length) return null;
     return { items, hasMore: raw.length >= 9 };
   } catch (e) {
@@ -88,30 +121,67 @@ function extractMarginaliaItems(html) {
     const u = b[1].match(/<a[^>]+class="title"[^>]+href="([^"]+)"/);
     if (!u || !/^https?:\/\//.test(u[1])) continue;
     const t = b[1].match(/<a[^>]+class="title"[^>]*>([\s\S]*?)<\/a>/);
-    const d = b[1].match(/<p class="description">([\s\S]*?)<\/p>/);
-    items.push({ url: u[1], title: t ? strip(t[1]).slice(0, 150) || u[1] : u[1], desc: d ? strip(d[1]).slice(0, 300) : "" });
+    const d = b[1].match(/<p[^>]*class="(?:description|snippet)"[^>]*>([\s\S]*?)<\/p>/) || b[1].match(/<p[^>]*>([\s\S]*?)<\/p>/);
+    items.push({
+      url: u[1],
+      title: t ? strip(t[1]).slice(0, 150) || u[1] : u[1],
+      desc: d ? strip(d[1]).slice(0, 300) : "",
+      thumb: ytThumbFromUrl(u[1]),
+      icon: "",
+      age: "",
+    });
   }
   return items;
+}
+function fallbackBlurb(u) {
+  try {
+    const p = new URL(u);
+    const host = p.hostname.replace(/^www\./, "");
+    const seg = p.pathname.replace(/^\/+|\/+$/g, "").replace(/[-_]+/g, " ");
+    return seg ? `Page on ${host} (${seg.slice(0, 70)})` : `Visit ${host} through Prometheus.`;
+  } catch (e) { return ""; }
 }
 function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force) {
   items = (items || []).filter((it) => it && /^https?:\/\//.test(it.url)).slice(0, 12);
   if (!items.length && !force) return null;
   page = Math.min(99, Math.max(1, page | 0 || 1));
   const selfBase = url.origin + url.pathname;
-  const cards = items.length ? items.map((it, i) =>
-    `<div class="r"><div class="n">${i + 1}</div><div><a class="t" href="${escHtml(selfBase + "?url=" + encodeURIComponent(it.url))}">${escHtml(it.title)}</a>`
-    + `<div class="u">${escHtml(it.url.length > 80 ? it.url.slice(0, 80) + "\u2026" : it.url)}</div>`
-    + (it.desc ? `<div class="d">${escHtml(it.desc)}</div>` : "") + `</div></div>`).join("") : '<p class="none">No more results on this page. Head back with Prev.</p>';
+  const cards = items.length ? items.map((it, i) => {
+    const href = selfBase + "?url=" + encodeURIComponent(it.url);
+    const blurb = (it.desc || "").trim() || fallbackBlurb(it.url);
+    const thumbSrc = it.thumb ? (selfBase + "?url=" + encodeURIComponent(it.thumb)) : "";
+    const iconHtml = it.icon
+      ? `<img class="fav" loading="lazy" src="${escHtml(selfBase + "?url=" + encodeURIComponent(it.icon))}" onerror="this.style.display='none'">`
+      : "";
+    const thumbHtml = thumbSrc
+      ? `<a class="th" href="${escHtml(href)}"><img loading="lazy" src="${escHtml(thumbSrc)}" alt="" onerror="this.parentNode.style.display='none'"></a>`
+      : "";
+    const urlText = it.url.length > 80 ? it.url.slice(0, 80) + "\u2026" : it.url;
+    const ageHtml = it.age ? `<span class="age"> &bull; ${escHtml(it.age)}</span>` : "";
+    return `<div class="r"><div class="n">${i + 1}</div><div class="body">`
+      + `<div class="head">${iconHtml}<a class="t" href="${escHtml(href)}">${escHtml(it.title)}</a></div>`
+      + `<div class="u">${escHtml(urlText)}${ageHtml}</div>`
+      + (blurb ? `<div class="d">${escHtml(blurb)}</div>` : "")
+      + `</div>${thumbHtml}</div>`;
+  }).join("") : '<p class="none">No more results on this page. Head back with Prev.</p>';
   const pageHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
-    + `<title>${escHtml(qq)} - Prometheus Search</title>`
+    + `<title>Prometheus Search Results</title>`
     + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
     + chromeCss() + heroCss()
-    + `.wrap{max-width:720px;margin:0 auto}`
-    + `.r{display:flex;gap:12px;margin-bottom:20px}.n{color:#2f7a3f;font-weight:700}`
-    + `a.t{color:#7dd3a8;font-size:16px;font-weight:600;text-decoration:none}a.t:hover{text-decoration:underline}`
-    + `.u{color:#4ade80;font-size:12px;margin:2px 0;word-break:break-all}.d{font-size:13px;line-height:1.5;color:#a9cfa9}`
-    + `.src{margin-top:28px;font-size:12px;color:#2f7a3f}`
+    + `.wrap{max-width:760px;margin:0 auto}`
+    + `.r{display:flex;gap:14px;align-items:flex-start;margin-bottom:14px;padding:13px 15px;background:#0d150d;border:1px solid #16301b;border-radius:10px}`
+    + `.n{color:#2f7a3f;font-weight:700;font-size:13px;padding-top:2px;flex:none;min-width:16px}`
+    + `.body{flex:1;min-width:0}`
+    + `.head{display:flex;align-items:center;gap:8px}`
+    + `.fav{width:16px;height:16px;border-radius:3px;flex:none;object-fit:contain;background:#0a0f0a}`
+    + `a.t{color:#7dd3a8;font-size:16px;font-weight:600;text-decoration:none;line-height:1.35}a.t:hover{text-decoration:underline}`
+    + `.u{color:#4ade80;font-size:12px;margin:3px 0 6px;word-break:break-all}.age{color:#6a9a6a}`
+    + `.d{font-size:13px;line-height:1.5;color:#a9cfa9;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}`
+    + `a.th{flex:none;width:116px;height:72px;border-radius:8px;overflow:hidden;border:1px solid #1f5c2e;background:#0a0f0a;display:block}`
+    + `a.th img{width:100%;height:100%;object-fit:cover;display:block}`
+    + `@media(max-width:520px){a.th{width:88px;height:58px}}`
+    + `.src{margin-top:24px;font-size:12px;color:#2f7a3f}`
     + `.pager{display:flex;gap:8px;justify-content:center;margin:28px 0 8px;flex-wrap:wrap}`
     + `.pg{padding:8px 14px;border:1px solid #1f5c2e;border-radius:8px;color:#4ade80;text-decoration:none;font-size:14px}`
     + `.pg.cur{background:#16a34a;color:#fff;border-color:#16a34a}.none{color:#6a9a6a;font-size:14px}.gap{color:#2f7a3f;padding:8px 2px}</style></head>`
@@ -123,7 +193,7 @@ function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force)
   const res = new Response(pageHtml, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   try {
     const cache = caches.default;
-    cache.put(new Request(selfBase + "?q=" + encodeURIComponent(qq) + "&p=" + page), res.clone()).catch(() => {});
+    cache.put(new Request(selfBase + "?q=" + encodeURIComponent(qq) + "&p=" + page + "&v=2"), res.clone()).catch(() => {});
   } catch (e) {}
   return res;
 }
@@ -672,7 +742,7 @@ export default {
     const qq = url.searchParams.get("q");
     if (qq) {
       const page = Math.min(99, Math.max(1, parseInt(url.searchParams.get("p") || "1", 10) || 1));
-      const cacheKey = new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq) + "&p=" + page);
+      const cacheKey = new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq) + "&p=" + page + "&v=2");
       if (looksLikeUrl(qq)) {
         const selfBase0 = url.origin + url.pathname;
         return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(asUrl(qq)), 302);
