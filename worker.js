@@ -628,6 +628,42 @@ export default {
     }
     const url = new URL(request.url);
 
+    if (url.pathname === "/__prometheus_clear") {
+      const clearHtml = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Clear Storage</title></head><body><script>(async function(){
+        try { localStorage.clear(); } catch (e) {}
+        try { sessionStorage.clear(); } catch (e) {}
+        try {
+          if (window.caches && caches.keys) {
+            var ks = await caches.keys();
+            await Promise.all(ks.map(function(k){ return caches.delete(k); }));
+          }
+        } catch (e) {}
+        try {
+          if (window.indexedDB && indexedDB.databases) {
+            var dbs = await indexedDB.databases();
+            await Promise.all(dbs.map(function(d){ return d && d.name ? new Promise(function(res){ var r = indexedDB.deleteDatabase(d.name); r.onsuccess = r.onerror = r.onblocked = res; }) : Promise.resolve(); }));
+          }
+        } catch (e) {}
+        try {
+          document.cookie.split(";").forEach(function(c){
+            var eq = c.indexOf("=");
+            var name = (eq > -1 ? c.slice(0, eq) : c).trim();
+            if (name) document.cookie = name + "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/;SameSite=None;Secure";
+          });
+        } catch (e) {}
+        try { parent.postMessage({ prometheus: "cleared" }, "*"); } catch (e) {}
+      })();</script></body></html>`;
+      return new Response(clearHtml, {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "Clear-Site-Data": '"cache", "cookies", "storage"',
+          "Cache-Control": "no-store",
+          "Access-Control-Allow-Origin": "*",
+        },
+      });
+    }
+
     const ytq = url.searchParams.get("ytq");
     if (ytq && ytq.trim()) {
       const selfYt = url.origin + url.pathname;

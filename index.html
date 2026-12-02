@@ -5,24 +5,58 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Prometheus</title>
 <style>
+  *, *::before, *::after { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; height: 100%;
     background: #0a0f0a; color: #c9e6c9;
     font-family: system-ui, -apple-system, sans-serif;
   }
   body { display: flex; flex-direction: column; overflow: hidden; }
+
+  /* Top shell bar */
   #bar {
     display: flex; gap: 10px; align-items: center;
     padding: 10px 16px; width: 100%;
-    box-sizing: border-box;
     background: #0a0f0a; border-bottom: 1px solid #16301b;
     flex: none;
   }
   #bar-inner {
-    display: flex; gap: 10px; align-items: center;
-    max-width: 960px; margin: 0 auto; width: 100%;
+    display: flex; gap: 8px; align-items: center;
+    max-width: 1040px; margin: 0 auto; width: 100%;
   }
-  #brand { color: #4ade80; font-weight: 800; letter-spacing: 2px; font-size: 16px; white-space: nowrap; text-decoration: none; cursor: pointer; }
+  .icon-btn {
+    position: relative;
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 38px; height: 38px; padding: 0; flex: none;
+    background: #0e160e; color: #4ade80;
+    border: 1px solid #1f5c2e; border-radius: 10px;
+    cursor: pointer; font-size: 16px; line-height: 1;
+    transition: border-color .15s, background .15s, color .15s;
+  }
+  .icon-btn:hover { border-color: #4ade80; background: #132616; color: #86efac; }
+  .icon-btn.active { color: #facc15; border-color: #854d0e; background: #1d1a0b; }
+  .tab-badge {
+    position: absolute; top: -5px; right: -5px;
+    min-width: 17px; height: 17px; padding: 0 4px;
+    border-radius: 999px; background: #16a34a; color: #fff;
+    font-size: 10px; font-weight: 700;
+    display: none; align-items: center; justify-content: center;
+    border: 1px solid #0a0f0a;
+  }
+  .tab-badge.show { display: inline-flex; }
+
+  /* Floating hamburger toggle when on the home hero */
+  #home-menu-btn {
+    display: none;
+    position: fixed; top: 14px; left: 16px; z-index: 900;
+  }
+  body.home #home-menu-btn { display: inline-flex; }
+
+  #brand {
+    color: #4ade80; font-weight: 800; letter-spacing: 2px; font-size: 16px;
+    white-space: nowrap; text-decoration: none; cursor: pointer;
+    margin: 0 4px;
+  }
   #box {
     flex: 1; padding: 9px 14px; font-size: 14px;
     border: 1px solid #1f5c2e; border-radius: 10px;
@@ -31,53 +65,248 @@
   }
   #box:focus { border-color: #4ade80; }
   #go {
-    padding: 9px 20px; font-size: 14px; font-weight: 700; cursor: pointer;
-    background: #16a34a; color: #fff; border: none; border-radius: 10px;
+    padding: 9px 18px; height: 38px; font-size: 14px; font-weight: 700; cursor: pointer;
+    background: #16a34a; color: #fff; border: none; border-radius: 10px; flex: none;
   }
   #go:hover { background: #22c55e; }
-  #reload {
-    padding: 9px 12px; font-size: 14px; font-weight: 700; cursor: pointer;
-    background: #0e160e; color: #4ade80; border: 1px solid #1f5c2e; border-radius: 10px;
-  }
-  #reload:hover { border-color: #4ade80; color: #86efac; }
   body.home #bar, body.home #hint { display: none; }
 
   #err {
     display: none; max-width: 860px; margin: 8px auto; padding: 10px 14px; width: calc(100% - 36px);
-    box-sizing: border-box; background: #221014; color: #e0a0a0;
+    background: #221014; color: #e0a0a0;
     border: 1px solid #7f2d2d; border-radius: 8px; font-size: 14px;
   }
-  #frame { flex: 1; width: 100%; height: 100%; border: none; background: #0a0f0a; min-height: 0; display: block; }
+
+  /* Multi-tab frame host */
+  #frames {
+    position: relative; flex: 1; width: 100%; min-height: 0; background: #0a0f0a;
+  }
+  .tab-frame {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    border: none; background: #0a0f0a; display: none;
+  }
+  .tab-frame.active { display: block; }
+
+  /* Collapsible left hamburger drawer */
+  #drawer-backdrop {
+    position: fixed; inset: 0; z-index: 1000;
+    background: rgba(0, 0, 0, 0.5);
+    opacity: 0; pointer-events: none;
+    transition: opacity .2s ease;
+  }
+  body.drawer-open #drawer-backdrop { opacity: 1; pointer-events: auto; }
+
+  #drawer {
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 1001;
+    width: 304px; max-width: 86vw;
+    background: #0c140c; border-right: 1px solid #1f5c2e;
+    box-shadow: 8px 0 28px rgba(0, 0, 0, 0.55);
+    display: flex; flex-direction: column;
+    transform: translateX(-100%);
+    transition: transform .22s cubic-bezier(.22, .61, .36, 1);
+  }
+  body.drawer-open #drawer { transform: translateX(0); }
+
+  .drawer-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 16px; border-bottom: 1px solid #16301b; flex: none;
+  }
+  .drawer-title {
+    color: #4ade80; font-weight: 800; letter-spacing: 2px; font-size: 14px;
+  }
+  .drawer-body {
+    flex: 1; overflow-y: auto; padding: 14px 12px 20px;
+    display: flex; flex-direction: column; gap: 18px;
+  }
+  .section {
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 4px;
+  }
+  .sec-label {
+    font-size: 11px; font-weight: 700; letter-spacing: 1px;
+    text-transform: uppercase; color: #6a9a6a;
+  }
+  .sec-btn {
+    padding: 4px 10px; font-size: 12px; font-weight: 600;
+    background: #0f2414; color: #4ade80;
+    border: 1px solid #1f5c2e; border-radius: 7px;
+    cursor: pointer;
+  }
+  .sec-btn:hover { background: #16351d; border-color: #4ade80; }
+  .sec-btn:disabled { opacity: 0.45; cursor: default; }
+
+  .list { display: flex; flex-direction: column; gap: 4px; }
+  .empty {
+    padding: 10px 8px; font-size: 12px; color: #5b825b;
+    background: #0a110a; border: 1px dashed #1a381f; border-radius: 8px;
+    text-align: center;
+  }
+
+  .item {
+    display: flex; align-items: center; gap: 6px;
+    padding: 7px 8px; border-radius: 9px;
+    background: #0e170e; border: 1px solid transparent;
+    cursor: pointer; min-width: 0;
+    transition: background .12s, border-color .12s;
+  }
+  .item:hover { background: #132215; border-color: #1f5c2e; }
+  .item.active {
+    background: #132a18; border-color: #22c55e;
+  }
+  .item-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: #275832;
+  }
+  .item.active .item-dot { background: #4ade80; }
+  .item-meta {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+  }
+  .item-title {
+    font-size: 13px; font-weight: 600; color: #e2f3e2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .item-sub {
+    font-size: 11px; color: #6a9a6a;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .item-act {
+    width: 24px; height: 24px; padding: 0; flex: none;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; color: #6a9a6a;
+    border: none; border-radius: 6px; cursor: pointer; font-size: 14px;
+  }
+  .item-act:hover { background: #1d3b23; color: #e6f5e6; }
+  .item-act.del:hover { background: #3b1818; color: #fca5a5; }
+
+  .settings-card {
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 10px; border-radius: 10px;
+    background: #0a110a; border: 1px solid #16301b;
+  }
+  .settings-note {
+    font-size: 12px; line-height: 1.45; color: #7aa37a; margin: 0;
+  }
+  .action-btn {
+    width: 100%; padding: 9px 12px; border-radius: 8px;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    border: 1px solid #1f5c2e; background: #0f2414; color: #86efac;
+    text-align: center;
+  }
+  .action-btn:hover { background: #16351d; border-color: #4ade80; }
+  .action-btn.danger {
+    border-color: #5c2424; background: #1b0e10; color: #e5a3a3;
+  }
+  .action-btn.danger:hover { border-color: #991b1b; background: #2a1216; color: #fecaca; }
+  #storage-status {
+    font-size: 12px; color: #4ade80; min-height: 16px;
+    display: none; padding-top: 2px;
+  }
+  #storage-status.show { display: block; }
 </style>
 </head>
 <body>
+  <button id="home-menu-btn" class="icon-btn" title="Open menu" aria-label="Open menu">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+    <span class="tab-badge" id="home-tab-badge"></span>
+  </button>
+
   <div id="bar">
     <div id="bar-inner">
+      <button id="menu-btn" class="icon-btn" title="Menu (tabs, favorites, settings)" aria-label="Open menu">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+        <span class="tab-badge" id="bar-tab-badge"></span>
+      </button>
       <a id="brand" href="#" title="Prometheus home">PROMETHEUS</a>
       <input id="box" type="text" placeholder="Search or enter a URL (e.g. youtube.com)" autocomplete="off" spellcheck="false">
-      <button id="reload" title="Reload frame" aria-label="Reload frame">&#x21bb;</button>
+      <button id="fav-btn" class="icon-btn" title="Save to favorites" aria-label="Toggle favorite">&#x2606;</button>
+      <button id="reload" class="icon-btn" title="Reload tab" aria-label="Reload tab">&#x21bb;</button>
       <button id="go">Go</button>
     </div>
   </div>
 
   <div id="err"></div>
-  <iframe
-    id="frame"
-    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-presentation"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share"
-    allowfullscreen
-    referrerpolicy="strict-origin-when-cross-origin"
-    title="Prometheus"></iframe>
+  <div id="frames"></div>
+
+  <div id="drawer-backdrop"></div>
+  <aside id="drawer" aria-label="Prometheus menu">
+    <div class="drawer-head">
+      <span class="drawer-title">PROMETHEUS</span>
+      <button id="drawer-close" class="icon-btn" style="width:32px;height:32px" title="Close menu" aria-label="Close menu">&times;</button>
+    </div>
+    <div class="drawer-body">
+      <section class="section">
+        <div class="sec-head">
+          <span class="sec-label" id="tabs-label">Tabs</span>
+          <button id="new-tab-btn" class="sec-btn">+ New tab</button>
+        </div>
+        <div class="list" id="tabs-list"></div>
+      </section>
+
+      <section class="section">
+        <div class="sec-head">
+          <span class="sec-label" id="favs-label">Favorites</span>
+          <button id="save-fav-btn" class="sec-btn">+ Save page</button>
+        </div>
+        <div class="list" id="favs-list"></div>
+      </section>
+
+      <section class="section">
+        <div class="sec-head">
+          <span class="sec-label">Site Storage</span>
+        </div>
+        <div class="settings-card">
+          <p class="settings-note">Clears cached proxy storage (cookies, localStorage, IndexedDB, and cache) on the Worker and shell without removing your favorites.</p>
+          <button id="clear-storage-btn" class="action-btn">Clear cached site storage</button>
+          <button id="reset-shell-btn" class="action-btn danger">Reset tabs &amp; favorites</button>
+          <div id="storage-status"></div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
   <script src="config.js"></script>
   <script>
     var box = document.getElementById('box');
-    var frame = document.getElementById('frame');
+    var framesEl = document.getElementById('frames');
     var err = document.getElementById('err');
+    var favBtn = document.getElementById('fav-btn');
+    var saveFavBtn = document.getElementById('save-fav-btn');
+    var tabsListEl = document.getElementById('tabs-list');
+    var favsListEl = document.getElementById('favs-list');
+    var tabsLabelEl = document.getElementById('tabs-label');
+    var favsLabelEl = document.getElementById('favs-label');
+    var barBadgeEl = document.getElementById('bar-tab-badge');
+    var homeBadgeEl = document.getElementById('home-tab-badge');
+    var storageStatusEl = document.getElementById('storage-status');
+    var resetShellBtn = document.getElementById('reset-shell-btn');
+
+    var TABS_KEY = 'prometheus.tabs.v1';
+    var FAVS_KEY = 'prometheus.favorites.v1';
+
+    var tabs = [];
+    var activeTabId = null;
+    var favorites = [];
+    var tabSeq = 1;
+    var resetConfirmTimer = null;
+    var resetArmed = false;
+
     function base() {
       var b = (typeof WORKER_URL !== 'undefined' ? WORKER_URL : '').replace(/\/$/, '');
       return (!b || b.indexOf('REPLACE_ME') !== -1) ? '' : b;
     }
     function showErr(msg) { err.textContent = msg; err.style.display = 'block'; }
+    function clearErr() { err.style.display = 'none'; }
+
+    function setDrawerOpen(open) {
+      document.body.classList.toggle('drawer-open', !!open);
+    }
+    function toggleDrawer() {
+      setDrawerOpen(!document.body.classList.contains('drawer-open'));
+    }
+
     function syncQueryParam(u) {
       try {
         var next = new URL(location.href);
@@ -86,73 +315,530 @@
         history.replaceState(null, '', next.pathname + next.search + next.hash);
       } catch (e) {}
     }
+
     function looksLikeUrl(q) {
-      var t = q.trim();
+      var t = (q || '').trim();
       if (!t || /\s/.test(t)) return false;
       if (/^(https?:\/\/)/i.test(t)) return true;
       return /^([\w-]+(\.[\w-]+)+)(:\d+)?(\/\S*)?$/.test(t);
     }
-    function submit() {
-      err.style.display = 'none';
-      document.body.classList.remove('home');
-      var raw = box.value.trim();
-      if (!raw) { showErr('Type a search or paste a URL first.'); return; }
+
+    function computeFrameSrc(raw) {
       var b = base();
-      if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
+      if (!b) return '';
+      if (!raw) return b + '/';
       if (looksLikeUrl(raw)) {
-        if (!/^(https?:\/\/)/i.test(raw)) raw = 'https://' + raw;
-        box.value = raw;
-        syncQueryParam(raw);
-        frame.src = b + '/?url=' + encodeURIComponent(raw);
+        var norm = /^(https?:\/\/)/i.test(raw) ? raw : 'https://' + raw;
+        return b + '/?url=' + encodeURIComponent(norm);
+      }
+      return b + '/?q=' + encodeURIComponent(raw);
+    }
+
+    function displayUrl(u) {
+      if (!u) return 'Home';
+      try {
+        var p = new URL(u);
+        return p.hostname.replace(/^www\./, '') + (p.pathname !== '/' ? p.pathname : '');
+      } catch (e) { return u; }
+    }
+
+    function persistTabs() {
+      try {
+        var snap = {
+          activeId: activeTabId,
+          items: tabs.map(function (t) {
+            return { id: t.id, title: t.title, url: t.url, isHome: t.isHome, frameSrc: t.frameSrc };
+          })
+        };
+        localStorage.setItem(TABS_KEY, JSON.stringify(snap));
+      } catch (e) {}
+    }
+
+    function persistFavorites() {
+      try {
+        localStorage.setItem(FAVS_KEY, JSON.stringify(favorites));
+      } catch (e) {}
+    }
+
+    function loadPersisted() {
+      try {
+        var rawFavs = JSON.parse(localStorage.getItem(FAVS_KEY) || '[]');
+        if (Array.isArray(rawFavs)) {
+          favorites = rawFavs.filter(function (f) { return f && typeof f.url === 'string' && f.url; });
+        }
+      } catch (e) { favorites = []; }
+      try {
+        var rawTabs = JSON.parse(localStorage.getItem(TABS_KEY) || 'null');
+        if (rawTabs && Array.isArray(rawTabs.items) && rawTabs.items.length) {
+          return rawTabs;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    function getActiveTab() {
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i].id === activeTabId) return tabs[i];
+      }
+      return tabs[0] || null;
+    }
+
+    function isFavorited(u) {
+      if (!u) return false;
+      for (var i = 0; i < favorites.length; i++) {
+        if (favorites[i].url === u) return true;
+      }
+      return false;
+    }
+
+    function createIframeEl() {
+      var f = document.createElement('iframe');
+      f.className = 'tab-frame';
+      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-presentation');
+      f.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share');
+      f.setAttribute('allowfullscreen', '');
+      f.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      f.title = 'Prometheus';
+      framesEl.appendChild(f);
+      return f;
+    }
+
+    function createTab(opts) {
+      opts = opts || {};
+      var id = opts.id || ('t' + Date.now() + '_' + (tabSeq++));
+      var raw = opts.url || '';
+      var isHome = typeof opts.isHome === 'boolean' ? opts.isHome : !raw;
+      var frameSrc = opts.frameSrc || computeFrameSrc(isHome ? '' : raw);
+      var iframe = createIframeEl();
+      var tab = {
+        id: id,
+        title: opts.title || (isHome ? 'Prometheus Home' : displayUrl(raw)),
+        url: isHome ? '' : raw,
+        isHome: isHome,
+        frameSrc: frameSrc,
+        loaded: false,
+        iframe: iframe
+      };
+      tabs.push(tab);
+      if (opts.activate !== false) {
+        switchTab(tab.id, { loadNow: true });
       } else {
-        syncQueryParam(raw);
-        frame.src = b + '/?q=' + encodeURIComponent(raw);
+        renderDrawer();
+        persistTabs();
+      }
+      return tab;
+    }
+
+    function ensureTabLoaded(tab) {
+      if (!tab || tab.loaded) return;
+      var src = tab.frameSrc || computeFrameSrc(tab.isHome ? '' : tab.url);
+      if (src) {
+        tab.frameSrc = src;
+        tab.iframe.src = src;
+        tab.loaded = true;
       }
     }
-    function goHome(e) {
-      if (e) e.preventDefault();
-      err.style.display = 'none';
+
+    function switchTab(id, opts) {
+      opts = opts || {};
+      var target = null;
+      for (var i = 0; i < tabs.length; i++) {
+        var isTarget = tabs[i].id === id;
+        tabs[i].iframe.classList.toggle('active', isTarget);
+        if (isTarget) target = tabs[i];
+      }
+      if (!target) return;
+      activeTabId = target.id;
+      if (opts.loadNow !== false) ensureTabLoaded(target);
+      syncShellToActive();
+      renderDrawer();
+      persistTabs();
+    }
+
+    function closeTab(id) {
+      var idx = -1;
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i].id === id) { idx = i; break; }
+      }
+      if (idx === -1) return;
+      var removed = tabs.splice(idx, 1)[0];
+      if (removed && removed.iframe) removed.iframe.remove();
+      if (!tabs.length) {
+        createTab({ isHome: true, activate: true });
+        return;
+      }
+      if (activeTabId === id) {
+        var next = tabs[Math.min(idx, tabs.length - 1)];
+        switchTab(next.id, { loadNow: true });
+      } else {
+        renderDrawer();
+        persistTabs();
+      }
+    }
+
+    function navigateActive(raw) {
+      clearErr();
       var b = base();
       if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
-      box.value = '';
-      document.title = 'Prometheus';
-      syncQueryParam('');
-      document.body.classList.add('home');
-      frame.src = b + '/';
+      var tab = getActiveTab() || createTab({ isHome: true, activate: true });
+      var clean = (raw || '').trim();
+      if (!clean) {
+        tab.isHome = true;
+        tab.url = '';
+        tab.title = 'Prometheus Home';
+        tab.frameSrc = b + '/';
+        tab.iframe.src = tab.frameSrc;
+        tab.loaded = true;
+      } else {
+        var norm = looksLikeUrl(clean) && !/^(https?:\/\/)/i.test(clean) ? ('https://' + clean) : clean;
+        tab.isHome = false;
+        tab.url = norm;
+        tab.title = displayUrl(norm);
+        tab.frameSrc = computeFrameSrc(norm);
+        tab.iframe.src = tab.frameSrc;
+        tab.loaded = true;
+      }
+      syncShellToActive();
+      renderDrawer();
+      persistTabs();
     }
+
+    function syncShellToActive() {
+      var tab = getActiveTab();
+      if (!tab) return;
+      document.body.classList.toggle('home', !!tab.isHome);
+      if (tab.isHome) {
+        if (document.activeElement !== box) box.value = '';
+        document.title = 'Prometheus';
+        syncQueryParam('');
+      } else {
+        if (document.activeElement !== box) box.value = tab.url || '';
+        document.title = tab.title ? (tab.title + ' - Prometheus') : 'Prometheus';
+        syncQueryParam(tab.url || '');
+      }
+      var saved = !tab.isHome && isFavorited(tab.url);
+      favBtn.innerHTML = saved ? '&#x2605;' : '&#x2606;';
+      favBtn.classList.toggle('active', saved);
+      favBtn.title = saved ? 'Remove from favorites' : 'Save to favorites';
+      saveFavBtn.disabled = !!tab.isHome || !tab.url;
+      saveFavBtn.textContent = saved ? '\u2605 Saved' : '+ Save page';
+    }
+
+    function toggleCurrentFavorite() {
+      var tab = getActiveTab();
+      if (!tab || tab.isHome || !tab.url) return;
+      var idx = -1;
+      for (var i = 0; i < favorites.length; i++) {
+        if (favorites[i].url === tab.url) { idx = i; break; }
+      }
+      if (idx > -1) {
+        favorites.splice(idx, 1);
+      } else {
+        favorites.unshift({
+          id: 'f' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          title: tab.title || displayUrl(tab.url),
+          url: tab.url
+        });
+      }
+      persistFavorites();
+      syncShellToActive();
+      renderDrawer();
+    }
+
+    function removeFavorite(urlToRemove) {
+      favorites = favorites.filter(function (f) { return f.url !== urlToRemove; });
+      persistFavorites();
+      syncShellToActive();
+      renderDrawer();
+    }
+
+    function renderDrawer() {
+      var count = tabs.length;
+      tabsLabelEl.textContent = 'Tabs (' + count + ')';
+      favsLabelEl.textContent = 'Favorites (' + favorites.length + ')';
+      [barBadgeEl, homeBadgeEl].forEach(function (el) {
+        el.textContent = String(count);
+        el.classList.toggle('show', count > 1);
+      });
+
+      tabsListEl.innerHTML = '';
+      tabs.forEach(function (t) {
+        var row = document.createElement('div');
+        row.className = 'item' + (t.id === activeTabId ? ' active' : '');
+        row.addEventListener('click', function () {
+          switchTab(t.id, { loadNow: true });
+          setDrawerOpen(false);
+        });
+
+        var dot = document.createElement('span');
+        dot.className = 'item-dot';
+        row.appendChild(dot);
+
+        var meta = document.createElement('div');
+        meta.className = 'item-meta';
+        var titleEl = document.createElement('div');
+        titleEl.className = 'item-title';
+        titleEl.textContent = t.title || (t.isHome ? 'Prometheus Home' : displayUrl(t.url));
+        var subEl = document.createElement('div');
+        subEl.className = 'item-sub';
+        subEl.textContent = t.isHome ? 'Home' : (t.url || '');
+        meta.appendChild(titleEl);
+        meta.appendChild(subEl);
+        row.appendChild(meta);
+
+        var closeBtn = document.createElement('button');
+        closeBtn.className = 'item-act del';
+        closeBtn.title = 'Close tab';
+        closeBtn.setAttribute('aria-label', 'Close tab');
+        closeBtn.innerHTML = '&times;';
+        closeBtn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          closeTab(t.id);
+        });
+        row.appendChild(closeBtn);
+        tabsListEl.appendChild(row);
+      });
+
+      favsListEl.innerHTML = '';
+      if (!favorites.length) {
+        var empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'No favorites yet. Star a page to pin it here.';
+        favsListEl.appendChild(empty);
+      } else {
+        favorites.forEach(function (fav) {
+          var row = document.createElement('div');
+          row.className = 'item';
+          row.addEventListener('click', function () {
+            navigateActive(fav.url);
+            setDrawerOpen(false);
+          });
+
+          var meta = document.createElement('div');
+          meta.className = 'item-meta';
+          var titleEl = document.createElement('div');
+          titleEl.className = 'item-title';
+          titleEl.textContent = fav.title || displayUrl(fav.url);
+          var subEl = document.createElement('div');
+          subEl.className = 'item-sub';
+          subEl.textContent = displayUrl(fav.url);
+          meta.appendChild(titleEl);
+          meta.appendChild(subEl);
+          row.appendChild(meta);
+
+          var newTabBtn = document.createElement('button');
+          newTabBtn.className = 'item-act';
+          newTabBtn.title = 'Open in new tab';
+          newTabBtn.setAttribute('aria-label', 'Open in new tab');
+          newTabBtn.textContent = '+';
+          newTabBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            createTab({ url: fav.url, title: fav.title, isHome: false, activate: true });
+            setDrawerOpen(false);
+          });
+          row.appendChild(newTabBtn);
+
+          var delBtn = document.createElement('button');
+          delBtn.className = 'item-act del';
+          delBtn.title = 'Remove favorite';
+          delBtn.setAttribute('aria-label', 'Remove favorite');
+          delBtn.innerHTML = '&times;';
+          delBtn.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            removeFavorite(fav.url);
+          });
+          row.appendChild(delBtn);
+
+          favsListEl.appendChild(row);
+        });
+      }
+    }
+
+    function showStorageStatus(msg) {
+      storageStatusEl.textContent = msg;
+      storageStatusEl.classList.add('show');
+    }
+
+    function clearCachedSiteStorage() {
+      showStorageStatus('Clearing cached site storage\u2026');
+      try { sessionStorage.clear(); } catch (e) {}
+      try {
+        if (window.caches && caches.keys) {
+          caches.keys().then(function (ks) {
+            ks.forEach(function (k) { caches.delete(k); });
+          }).catch(function () {});
+        }
+      } catch (e) {}
+
+      var b = base();
+      if (!b) {
+        showStorageStatus('Cleared local shell cache.');
+        return;
+      }
+
+      var cleaner = document.createElement('iframe');
+      cleaner.style.display = 'none';
+      var done = false;
+      function finish(msg) {
+        if (done) return;
+        done = true;
+        window.removeEventListener('message', onCleared);
+        setTimeout(function () { try { cleaner.remove(); } catch (e) {} }, 100);
+        showStorageStatus(msg);
+      }
+      function onCleared(ev) {
+        if (!ev || !ev.data || ev.data.prometheus !== 'cleared') return;
+        try { if (ev.origin !== new URL(b).origin) return; } catch (e) { return; }
+        finish('Cleared cached site storage.');
+      }
+      window.addEventListener('message', onCleared);
+      cleaner.src = b + '/__prometheus_clear?ts=' + Date.now();
+      document.body.appendChild(cleaner);
+      setTimeout(function () { finish('Cleared cached site storage.'); }, 2500);
+    }
+
+    function resetTabsAndFavorites() {
+      if (!resetArmed) {
+        resetArmed = true;
+        resetShellBtn.textContent = 'Click again to confirm reset';
+        clearTimeout(resetConfirmTimer);
+        resetConfirmTimer = setTimeout(function () {
+          resetArmed = false;
+          resetShellBtn.textContent = 'Reset tabs & favorites';
+        }, 4000);
+        return;
+      }
+      resetArmed = false;
+      clearTimeout(resetConfirmTimer);
+      resetShellBtn.textContent = 'Reset tabs & favorites';
+      favorites = [];
+      try { localStorage.removeItem(TABS_KEY); localStorage.removeItem(FAVS_KEY); } catch (e) {}
+      while (tabs.length) {
+        var t = tabs.pop();
+        if (t && t.iframe) t.iframe.remove();
+      }
+      createTab({ isHome: true, activate: true });
+      showStorageStatus('Reset tabs and favorites.');
+    }
+
+    function submit() {
+      var raw = box.value.trim();
+      if (!raw) { showErr('Type a search or paste a URL first.'); return; }
+      navigateActive(raw);
+    }
+
+    function goHome(e) {
+      if (e) e.preventDefault();
+      navigateActive('');
+    }
+
     function reloadFrame() {
-      if (frame.src) frame.src = frame.src;
+      var tab = getActiveTab();
+      if (tab && tab.iframe && tab.frameSrc) {
+        tab.iframe.src = tab.frameSrc;
+      }
     }
+
     document.getElementById('go').addEventListener('click', submit);
     document.getElementById('reload').addEventListener('click', reloadFrame);
     document.getElementById('brand').addEventListener('click', goHome);
+    document.getElementById('menu-btn').addEventListener('click', toggleDrawer);
+    document.getElementById('home-menu-btn').addEventListener('click', toggleDrawer);
+    document.getElementById('drawer-close').addEventListener('click', function () { setDrawerOpen(false); });
+    document.getElementById('drawer-backdrop').addEventListener('click', function () { setDrawerOpen(false); });
+    document.getElementById('new-tab-btn').addEventListener('click', function () {
+      createTab({ isHome: true, activate: true });
+      setDrawerOpen(false);
+    });
+    favBtn.addEventListener('click', toggleCurrentFavorite);
+    saveFavBtn.addEventListener('click', toggleCurrentFavorite);
+    document.getElementById('clear-storage-btn').addEventListener('click', clearCachedSiteStorage);
+    resetShellBtn.addEventListener('click', resetTabsAndFavorites);
+
+    box.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && document.body.classList.contains('drawer-open')) {
+        setDrawerOpen(false);
+      }
+    });
+
     window.addEventListener('message', function (e) {
       var b = base();
       if (!b || !e || !e.data || e.data.prometheus !== 'nav') return;
       try { if (e.origin !== new URL(b).origin) return; } catch (err) { return; }
-      var isHome = !!e.data.home;
-      document.body.classList.toggle('home', isHome);
-      if (isHome) {
-        box.value = '';
-        document.title = 'Prometheus';
-        syncQueryParam('');
-      } else {
-        if (typeof e.data.url === 'string' && e.data.url) {
-          if (document.activeElement !== box) box.value = e.data.url;
-          syncQueryParam(e.data.url);
-        }
-        if (typeof e.data.title === 'string' && e.data.title) {
-          document.title = e.data.title;
+
+      var senderTab = null;
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i].iframe && tabs[i].iframe.contentWindow === e.source) {
+          senderTab = tabs[i];
+          break;
         }
       }
+      if (!senderTab) senderTab = getActiveTab();
+      if (!senderTab) return;
+
+      var isHome = !!e.data.home;
+      senderTab.isHome = isHome;
+      if (isHome) {
+        senderTab.url = '';
+        senderTab.title = 'Prometheus Home';
+        senderTab.frameSrc = b + '/';
+      } else {
+        if (typeof e.data.url === 'string' && e.data.url) {
+          senderTab.url = e.data.url;
+          senderTab.frameSrc = computeFrameSrc(e.data.url);
+        }
+        if (typeof e.data.title === 'string' && e.data.title) {
+          senderTab.title = e.data.title;
+        } else if (senderTab.url) {
+          senderTab.title = displayUrl(senderTab.url);
+        }
+      }
+      if (senderTab.id === activeTabId) syncShellToActive();
+      renderDrawer();
+      persistTabs();
     });
-    box.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+
     (function init() {
       var b = base();
       if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
+
+      var saved = loadPersisted();
       var u = new URLSearchParams(location.search).get('u');
-      if (u) { box.value = u; submit(); }
-      else { document.body.classList.add('home'); frame.src = b + '/'; }
+
+      if (saved && saved.items.length) {
+        saved.items.forEach(function (it) {
+          createTab({
+            id: it.id,
+            title: it.title,
+            url: it.url,
+            isHome: it.isHome,
+            frameSrc: it.frameSrc,
+            activate: false
+          });
+        });
+        var initialId = saved.activeId || tabs[0].id;
+        if (u) {
+          var existing = null;
+          for (var i = 0; i < tabs.length; i++) {
+            if (tabs[i].url === u) { existing = tabs[i]; break; }
+          }
+          if (existing) {
+            switchTab(existing.id, { loadNow: true });
+          } else if (tabs.length === 1 && tabs[0].isHome) {
+            switchTab(tabs[0].id, { loadNow: false });
+            navigateActive(u);
+          } else {
+            createTab({ url: u, isHome: false, activate: true });
+          }
+        } else {
+          switchTab(initialId, { loadNow: true });
+        }
+      } else if (u) {
+        createTab({ url: u, isHome: false, activate: true });
+      } else {
+        createTab({ isHome: true, activate: true });
+      }
     })();
   </script>
 </body>
