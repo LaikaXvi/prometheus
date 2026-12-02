@@ -15,14 +15,14 @@
 
   /* Top shell bar */
   #bar {
-    display: flex; gap: 10px; align-items: center;
-    padding: 10px 16px; width: 100%;
+    display: flex; gap: 8px; align-items: center;
+    padding: 10px 14px; width: 100%;
     background: #0a0f0a; border-bottom: 1px solid #16301b;
     flex: none;
   }
   #bar-inner {
     display: flex; gap: 8px; align-items: center;
-    max-width: 1040px; margin: 0 auto; width: 100%;
+    width: 100%;
   }
   .icon-btn {
     position: relative;
@@ -31,9 +31,10 @@
     background: #0e160e; color: #4ade80;
     border: 1px solid #1f5c2e; border-radius: 10px;
     cursor: pointer; font-size: 16px; line-height: 1;
-    transition: border-color .15s, background .15s, color .15s;
+    transition: border-color .15s, background .15s, color .15s, opacity .15s;
   }
-  .icon-btn:hover { border-color: #4ade80; background: #132616; color: #86efac; }
+  .icon-btn:hover:not(:disabled) { border-color: #4ade80; background: #132616; color: #86efac; }
+  .icon-btn:disabled { opacity: 0.35; cursor: default; }
   .icon-btn.active { color: #facc15; border-color: #854d0e; background: #1d1a0b; }
   .tab-badge {
     position: absolute; top: -5px; right: -5px;
@@ -249,6 +250,12 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
         <span class="tab-badge" id="bar-tab-badge"></span>
       </button>
+      <button id="back-btn" class="icon-btn" title="Back" aria-label="Back" disabled>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      </button>
+      <button id="fwd-btn" class="icon-btn" title="Forward" aria-label="Forward" disabled>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+      </button>
       <a id="brand" href="#" title="Prometheus home">PROMETHEUS</a>
       <input id="box" type="text" placeholder="Search or enter a URL (e.g. youtube.com)" autocomplete="off" spellcheck="false">
       <button id="fav-btn" class="icon-btn" title="Save to favorites" aria-label="Toggle favorite">&#x2606;</button>
@@ -342,6 +349,8 @@
     var box = document.getElementById('box');
     var framesEl = document.getElementById('frames');
     var err = document.getElementById('err');
+    var backBtn = document.getElementById('back-btn');
+    var fwdBtn = document.getElementById('fwd-btn');
     var favBtn = document.getElementById('fav-btn');
     var saveFavBtn = document.getElementById('save-fav-btn');
     var tabsListEl = document.getElementById('tabs-list');
@@ -436,7 +445,15 @@
         var snap = {
           activeId: activeTabId,
           items: tabs.map(function (t) {
-            return { id: t.id, title: t.title, url: t.url, isHome: t.isHome, frameSrc: t.frameSrc };
+            return {
+              id: t.id,
+              title: t.title,
+              url: t.url,
+              isHome: t.isHome,
+              frameSrc: t.frameSrc,
+              history: (t.history || []).slice(-30),
+              histIndex: typeof t.histIndex === 'number' ? t.histIndex : 0
+            };
           })
         };
         localStorage.setItem(TABS_KEY, JSON.stringify(snap));
@@ -500,12 +517,21 @@
       var frameSrc = opts.frameSrc || computeFrameSrc(isHome ? '' : raw);
       var iframe = createIframeEl();
       var isUrl = looksLikeUrl(raw);
+      var initTitle = opts.title || (isHome ? 'Prometheus Home' : (isUrl ? displayUrl(raw) : 'Prometheus Search Results'));
+      var initEntry = { url: isHome ? '' : raw, title: initTitle, isHome: isHome, frameSrc: frameSrc };
+      var restoredHist = Array.isArray(opts.history) && opts.history.length ? opts.history : [initEntry];
+      var restoredIdx = typeof opts.histIndex === 'number'
+        ? Math.max(0, Math.min(restoredHist.length - 1, opts.histIndex))
+        : (restoredHist.length - 1);
       var tab = {
         id: id,
-        title: opts.title || (isHome ? 'Prometheus Home' : (isUrl ? displayUrl(raw) : 'Prometheus Search Results')),
+        title: initTitle,
         url: isHome ? '' : raw,
         isHome: isHome,
         frameSrc: frameSrc,
+        history: restoredHist,
+        histIndex: restoredIdx,
+        navigatingHistory: false,
         loaded: false,
         iframe: iframe
       };
@@ -566,12 +592,63 @@
       }
     }
 
+    function pushTabHistory(tab, entry) {
+      if (!tab) return;
+      if (!Array.isArray(tab.history) || !tab.history.length) {
+        tab.history = [entry];
+        tab.histIndex = 0;
+        return;
+      }
+      var cur = tab.history[tab.histIndex];
+      if (cur && cur.frameSrc === entry.frameSrc && cur.isHome === entry.isHome) {
+        if (entry.title) cur.title = entry.title;
+        if (entry.url) cur.url = entry.url;
+        return;
+      }
+      tab.history = tab.history.slice(0, tab.histIndex + 1);
+      tab.history.push(entry);
+      if (tab.history.length > 30) tab.history.shift();
+      tab.histIndex = tab.history.length - 1;
+    }
+
+    function applyTabHistoryIndex(tab, nextIdx) {
+      if (!tab || !Array.isArray(tab.history)) return;
+      if (nextIdx < 0 || nextIdx >= tab.history.length) return;
+      var entry = tab.history[nextIdx];
+      tab.histIndex = nextIdx;
+      tab.isHome = !!entry.isHome;
+      tab.url = entry.url || '';
+      tab.title = entry.title || (tab.isHome ? 'Prometheus Home' : displayUrl(tab.url));
+      tab.frameSrc = entry.frameSrc || computeFrameSrc(tab.isHome ? '' : tab.url);
+      tab.navigatingHistory = true;
+      tab.iframe.src = tab.frameSrc;
+      tab.loaded = true;
+      clearTimeout(tab._histTimer);
+      tab._histTimer = setTimeout(function () { tab.navigatingHistory = false; }, 1500);
+      syncShellToActive();
+      renderDrawer();
+      persistTabs();
+    }
+
+    function goBack() {
+      var tab = getActiveTab();
+      if (tab && tab.histIndex > 0) applyTabHistoryIndex(tab, tab.histIndex - 1);
+    }
+
+    function goForward() {
+      var tab = getActiveTab();
+      if (tab && Array.isArray(tab.history) && tab.histIndex < tab.history.length - 1) {
+        applyTabHistoryIndex(tab, tab.histIndex + 1);
+      }
+    }
+
     function navigateActive(raw) {
       clearErr();
       var b = base();
       if (!b) { showErr('No Worker configured yet. Set WORKER_URL in config.js.'); return; }
       var tab = getActiveTab() || createTab({ isHome: true, activate: true });
       var clean = (raw || '').trim();
+      tab.navigatingHistory = false;
       if (!clean) {
         tab.isHome = true;
         tab.url = '';
@@ -589,6 +666,7 @@
         tab.iframe.src = tab.frameSrc;
         tab.loaded = true;
       }
+      pushTabHistory(tab, { url: tab.url, title: tab.title, isHome: tab.isHome, frameSrc: tab.frameSrc });
       syncShellToActive();
       renderDrawer();
       persistTabs();
@@ -615,6 +693,8 @@
       favBtn.title = saved ? 'Remove from favorites' : 'Save to favorites';
       saveFavBtn.disabled = !!tab.isHome || !tab.url;
       saveFavBtn.textContent = saved ? '\u2605 Saved' : '+ Save page';
+      backBtn.disabled = !(tab.histIndex > 0);
+      fwdBtn.disabled = !(Array.isArray(tab.history) && tab.histIndex < tab.history.length - 1);
     }
 
     function toggleCurrentFavorite() {
@@ -838,6 +918,8 @@
 
     document.getElementById('go').addEventListener('click', submit);
     document.getElementById('reload').addEventListener('click', reloadFrame);
+    backBtn.addEventListener('click', goBack);
+    fwdBtn.addEventListener('click', goForward);
     document.getElementById('brand').addEventListener('click', goHome);
     document.getElementById('menu-btn').addEventListener('click', toggleDrawer);
     document.getElementById('home-menu-btn').addEventListener('click', toggleDrawer);
@@ -890,6 +972,18 @@
         } else if (senderTab.url) {
           senderTab.title = displayUrl(senderTab.url);
         }
+      }
+      if (senderTab.navigatingHistory) {
+        var curH = senderTab.history && senderTab.history[senderTab.histIndex];
+        if (curH && senderTab.title) curH.title = senderTab.title;
+        senderTab.navigatingHistory = false;
+      } else {
+        pushTabHistory(senderTab, {
+          url: senderTab.url,
+          title: senderTab.title,
+          isHome: senderTab.isHome,
+          frameSrc: senderTab.frameSrc
+        });
       }
       if (senderTab.id === activeTabId) syncShellToActive();
       renderDrawer();
@@ -1228,6 +1322,8 @@
             url: it.url,
             isHome: it.isHome,
             frameSrc: it.frameSrc,
+            history: it.history,
+            histIndex: it.histIndex,
             activate: false
           });
         });
