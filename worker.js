@@ -1257,6 +1257,37 @@ async function youTubeWallPage(target, url) {
     + `</div><script>try{parent.postMessage({prometheus:"nav",home:false,url:${safeJsonForScript(target.toString())}},"*")}catch(e){}</script></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
 }
+function extractYtSearchItems(html) {
+  const out = [];
+  const seen = new Set();
+  const re = /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/g;
+  const unq = (x) => { try { return JSON.parse('"' + x + '"'); } catch (e) { return x; } };
+  let m;
+  while ((m = re.exec(html)) && out.length < 20) {
+    const id = m[1];
+    if (seen.has(id)) continue;
+    const slice = html.slice(m.index, m.index + 2500);
+    const t = slice.match(/"title":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/);
+    if (!t) continue;
+    const title = unq(t[1]);
+    if (!title) continue;
+    seen.add(id);
+    let ch = "";
+    const lb = slice.match(/"longBylineText":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/) || slice.match(/"shortBylineText":\{"runs":\[{"text":"((?:[^"\\]|\\.)*)"/);
+    if (lb) ch = unq(lb[1]).slice(0, 80);
+    let views = "";
+    const vc = slice.match(/"viewCountText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
+    if (vc) views = unq(vc[1]).slice(0, 60);
+    let dur = "";
+    const ln = slice.match(/"lengthText":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
+    if (ln) dur = unq(ln[1]).slice(0, 20);
+    let thumb = "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg";
+    const th = slice.match(/"url":"(https:\/\/i\.ytimg\.com\/vi\/[^"]+)"/);
+    if (th) thumb = unq(th[1]);
+    out.push({ url: "https://www.youtube.com/watch?v=" + id, title: title.slice(0, 120), desc: "", dur, views, ch, thumb });
+  }
+  return out;
+}
 function hasYtVideos(html) {
   const m = html.match(/"videoRenderer":\{"videoId":"[A-Za-z0-9_-]{11}"/g);
   return (m ? m.length : 0) >= 3;
@@ -1714,9 +1745,13 @@ export default {
         if (isYtHome && !hasYtVideos(bodyText)) {
           return youTubeHomePage(url);
         }
-        if (yq && !hasYtVideos(bodyText) && env && env.BRAVE_KEY) {
-          const vitems = await braveVideos(yq, env, 20);
-          if (vitems.length) return youTubeGridPage(vitems.slice(0, 20), yq, url);
+        if (yq) {
+          const uitems = extractYtSearchItems(bodyText);
+          if (uitems.length) return youTubeGridPage(uitems, yq, url);
+          if (env && env.BRAVE_KEY) {
+            const vitems = await braveVideos(yq, env, 20);
+            if (vitems.length) return youTubeGridPage(vitems.slice(0, 20), yq, url);
+          }
         }
       }
       if (target.hostname.includes("duckduckgo") && isDDGChallenge(bodyText)) {
