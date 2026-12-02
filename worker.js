@@ -1349,17 +1349,56 @@ async function braveVideos(query, env, count) {
 }
 function youTubeHomePage(url) {
   const selfBase = url.origin + url.pathname;
+  const ytHome = selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/");
+  const topic = (label) => selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/results?search_query=" + encodeURIComponent(label));
   const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>YouTube - Prometheus</title>`
-    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
-    + chromeCss() + heroCss()
-    + `.wrap{max-width:640px;margin:0 auto}</style></head>`
-    + `<body><div class="wrap">${homeBar(selfBase, "")}`
-    + `<div style="text-align:center;padding:48px 0 0"><h1 style="color:#e6f5e6;font-size:34px;margin:0 0 6px">YouTube</h1>`
-    + `<p style="color:#6a9a6a;font-size:14px;margin:0 0 24px">Search videos, rendered inside the proxy when YouTube itself will not load.</p>`
-    + `<form action="${escHtml(selfBase)}" method="get"><div style="display:flex;gap:8px"><input name="ytq" value="" placeholder="Search YouTube" autocomplete="off" style="flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px"><button type="submit" style="padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px">Go</button></div></form>`
-    + `</div></div><script>try{parent.postMessage({prometheus:"nav",home:false,title:"YouTube - Prometheus",url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
+    + `<style>html,body{background:#0f0f0f;color:#f1f1f1;font-family:Roboto,Arial,sans-serif;margin:0;padding:0}`
+    + `.mh{position:sticky;top:0;z-index:20;background:#0f0f0f;display:flex;align-items:center;gap:12px;padding:0 16px;height:56px}`
+    + `.mh .burger{color:#f1f1f1;text-decoration:none;font-size:20px;padding:8px}`
+    + `.mh .logo{display:flex;align-items:center;gap:5px;text-decoration:none;flex:none}`
+    + `.mh .play{width:30px;height:21px;background:#f03;border-radius:6px;position:relative;flex:none}`
+    + `.mh .play:after{content:"";position:absolute;left:12px;top:5px;border-left:9px solid #fff;border-top:5.5px solid transparent;border-bottom:5.5px solid transparent}`
+    + `.mh .word{color:#f1f1f1;font-weight:700;font-size:18px;letter-spacing:-.5px}`
+    + `.mh form{flex:1;display:flex;justify-content:center}`
+    + `.mh .sbox{display:flex;flex:1;max-width:640px}`
+    + `.mh input{flex:1;background:#121212;border:1px solid #303030;border-right:0;border-radius:20px 0 0 20px;color:#f1f1f1;font-size:15px;padding:9px 16px;outline:none;min-width:0}`
+    + `.mh input:focus{border-color:#1c62b9}`
+    + `.mh button{background:#222;border:1px solid #303030;border-radius:0 20px 20px 0;color:#f1f1f1;font-size:16px;padding:0 22px;cursor:pointer}`
+    + `.mh .ric{color:#f1f1f1;text-decoration:none;font-size:18px;padding:8px;flex:none}`
+    + `.mh .signin{display:flex;align-items:center;gap:8px;color:#3ea6ff;border:1px solid #303030;background:transparent;border-radius:18px;font-size:14px;font-weight:500;padding:8px 14px;text-decoration:none;white-space:nowrap;flex:none}`
+    + `.chips{position:sticky;top:56px;z-index:19;background:#0f0f0f;display:flex;gap:10px;padding:10px 24px;overflow-x:auto}`
+    + `.chip{background:#272727;color:#f1f1f1;text-decoration:none;font-size:13px;font-weight:500;padding:7px 12px;border-radius:8px;white-space:nowrap;flex:none}`
+    + `.chip.on{background:#f1f1f1;color:#0f0f0f}`
+    + `.body{display:flex;max-width:1280px;margin:0 auto}`
+    + `.rail{width:72px;flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0}`
+    + `.rail a{display:flex;flex-direction:column;align-items:center;gap:5px;color:#f1f1f1;text-decoration:none;font-size:10px;padding:12px 0;width:64px;border-radius:10px}`
+    + `.rail a:hover{background:#272727}`
+    + `.rail .gi{font-size:19px;line-height:1}`
+    + `.col{flex:1;min-width:0;padding:16px 24px 40px;display:flex;justify-content:center}`
+    + `.nudge{max-width:420px;text-align:center;padding:64px 16px}`
+    + `.nudge h1{color:#f1f1f1;font-size:20px;margin:22px 0 8px;font-weight:500}`
+    + `.nudge p{color:#aaa;font-size:13px;line-height:1.6;margin:0}`
+    + `@media(max-width:640px){.rail{display:none}.mh .word{display:none}}</style></head>`
+    + `<body><header class="mh"><a class="burger" href="${escHtml(ytHome)}" title="Menu">&#9776;</a>`
+    + `<a class="logo" href="${escHtml(ytHome)}" title="YouTube home"><span class="play"></span><span class="word">YouTube</span></a>`
+    + `<form action="${escHtml(selfBase)}" method="get"><div class="sbox"><input name="ytq" value="" autocomplete="off" aria-label="Search"><button type="submit" title="Search">&#128269;</button></div></form>`
+    + `<a class="ric" href="${escHtml(ytHome)}" title="More">&#8942;</a>`
+    + `<a class="signin" href="${escHtml(url.origin + "/")}" onclick="try{parent.postMessage({prometheus:'signin'},"*")}catch(e){};return window.self===window.top;" title="Sign in"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg><span>Sign in</span></a></header>`
+    + `<div class="chips"><span class="chip on">All</span>`
+    + ["Music","Gaming","News","Podcasts","Live","Movies"].map((t) => `<a class="chip" href="${escHtml(topic(t))}">${t}</a>`).join("") + `</div>`
+    + `<div class="body"><nav class="rail">`
+    + `<a href="${escHtml(ytHome)}"><span class="gi">&#8962;</span><span>Home</span></a>`
+    + `<a href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/shorts/"))}"><span class="gi">&#9889;</span><span>Shorts</span></a>`
+    + `<a href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/feed/subscriptions"))}"><span class="gi">&#9783;</span><span>Subs</span></a>`
+    + `<a href="${escHtml(url.origin + "/")}"><span class="gi">P</span><span>You</span></a></nav>`
+    + `<main class="col"><div class="nudge">`
+    + `<svg width="140" height="140" viewBox="0 0 140 140" aria-hidden="true"><circle cx="70" cy="70" r="62" fill="#212121"/><rect x="42" y="52" width="44" height="32" rx="8" fill="#717171"/><polygon points="62,60 62,76 76,68" fill="#212121"/><circle cx="98" cy="92" r="10" fill="none" stroke="#717171" stroke-width="4"/><line x1="105" y1="99" x2="116" y2="110" stroke="#717171" stroke-width="4" stroke-linecap="round"/></svg>`
+    + `<h1>Try searching to get started</h1>`
+    + `<p>Start watching videos to help us build a feed of videos that you'll love.</p>`
+    + `</div></main></div>`
+    + `<script>try{parent.postMessage({prometheus:"nav",home:false,title:"YouTube",url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
 }
 function youTubeGridPage(items, qq, url, estTotal, sourceLabel) {
