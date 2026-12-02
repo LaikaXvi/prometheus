@@ -668,6 +668,7 @@ function rewriteYouTubeHtml(bodyText, target, url) {
   const origin = target.origin;
   const shim = String.raw`<script>(function(){
   var SELF_BASE = ${safeJsonForScript(selfBase)};
+  try { SELF_BASE = SELF_BASE.split("/").slice(0, 3).join("/"); } catch (e) {}
   var CURRENT_URL = ${safeJsonForScript(target.toString())};
   var TARGET_ORIGIN = ${safeJsonForScript(target.origin)};
 
@@ -1523,7 +1524,7 @@ function proxiedPath(abs) {
   return (o.protocol === "http:" ? "/http/" : "/") + rest;
 }
 function px(base, abs) {
-  return String(base).replace(/\/$/, "") + proxiedPath(abs);
+  return String(base).split("/").slice(0, 3).join("/") + proxiedPath(abs);
 }
 function targetFromPath(url) {
   try {
