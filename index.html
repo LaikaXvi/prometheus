@@ -410,9 +410,10 @@
       var isHome = typeof opts.isHome === 'boolean' ? opts.isHome : !raw;
       var frameSrc = opts.frameSrc || computeFrameSrc(isHome ? '' : raw);
       var iframe = createIframeEl();
+      var isUrl = looksLikeUrl(raw);
       var tab = {
         id: id,
-        title: opts.title || (isHome ? 'Prometheus Home' : displayUrl(raw)),
+        title: opts.title || (isHome ? 'Prometheus Home' : (isUrl ? displayUrl(raw) : 'Prometheus Search Results')),
         url: isHome ? '' : raw,
         isHome: isHome,
         frameSrc: frameSrc,
@@ -490,10 +491,11 @@
         tab.iframe.src = tab.frameSrc;
         tab.loaded = true;
       } else {
-        var norm = looksLikeUrl(clean) && !/^(https?:\/\/)/i.test(clean) ? ('https://' + clean) : clean;
+        var isUrl = looksLikeUrl(clean);
+        var norm = isUrl && !/^(https?:\/\/)/i.test(clean) ? ('https://' + clean) : clean;
         tab.isHome = false;
         tab.url = norm;
-        tab.title = displayUrl(norm);
+        tab.title = isUrl ? displayUrl(norm) : 'Prometheus Search Results';
         tab.frameSrc = computeFrameSrc(norm);
         tab.iframe.src = tab.frameSrc;
         tab.loaded = true;
@@ -513,7 +515,9 @@
         syncQueryParam('');
       } else {
         if (document.activeElement !== box) box.value = tab.url || '';
-        document.title = tab.title ? (tab.title + ' - Prometheus') : 'Prometheus';
+        document.title = tab.title
+          ? (tab.title.indexOf('Prometheus') !== -1 ? tab.title : (tab.title + ' - Prometheus'))
+          : 'Prometheus';
         syncQueryParam(tab.url || '');
       }
       var saved = !tab.isHome && isFavorited(tab.url);

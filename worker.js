@@ -118,7 +118,7 @@ function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force)
     + `<body><div class="wrap"><div id="rhero">${heroHtml(selfBase, qq, true)}</div><script>try{if(window.self!==window.top){document.getElementById('rhero').style.display='none'}}catch(e){}</script>`
     + cards
     + pagerHtml(selfBase, qq, page, !!hasMore, maxPage)
-    + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div><script>try{parent.postMessage({prometheus:"nav",home:false},"*")}catch(e){}</script>`
+    + `<div class="src">Results via ${escHtml(source)}, rendered inside the proxy. Result links open inside the proxy.</div><script>try{parent.postMessage({prometheus:"nav",home:false,title:"Prometheus Search Results",url:${safeJsonForScript(qq)}},"*")}catch(e){}</script>`
     + `</div></body></html>`;
   const res = new Response(pageHtml, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
   try {
