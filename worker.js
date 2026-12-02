@@ -591,6 +591,10 @@ function rewriteYouTubeHtml(bodyText, target, url) {
       for (var i = 0; i < vids.length; i++) {
         try { vids[i].pause(); vids[i].muted = true; } catch (e) {}
       }
+      var nativeErrs = document.querySelectorAll("#error-screen, yt-player-error-message-renderer, .ytp-error, .ytp-error-content-wrap");
+      for (var n = 0; n < nativeErrs.length; n++) {
+        try { nativeErrs[n].style.setProperty("display", "none", "important"); } catch (e) {}
+      }
     } catch (e) {}
     var existing = document.querySelectorAll("iframe[data-prometheus-embed]");
     for (var k = 0; k < existing.length; k++) existing[k].remove();
