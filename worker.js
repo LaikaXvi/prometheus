@@ -1080,6 +1080,81 @@ function pagerHtml(selfBase, qq, page, hasMore, maxPage) {
   if (hasMore) h += link(page + 1, "Next &rarr;");
   return h + "</div>";
 }
+// When YouTube answers a watch/search/home fetch with its bot wall
+// (google.com/sorry, consent) instead of the page, don't serve the broken
+// wall: render our own page. For videos the nocookie embed still plays, since
+// it streams from the viewer's own IP rather than the proxy's.
+function youTubeVideoId(target) {
+  try {
+    const h = target.hostname.toLowerCase();
+    if (h === "youtu.be") {
+      const id = target.pathname.split("/")[1] || "";
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (h === "youtube.com" || h === "www.youtube.com" || h === "m.youtube.com") {
+      const p = target.pathname;
+      if ((p === "/watch" || p === "/watch/") && target.searchParams.has("v")) {
+        const id = target.searchParams.get("v") || "";
+        return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+      }
+      for (const prefix of ["/shorts/", "/embed/", "/live/", "/v/"]) {
+        if (p.startsWith(prefix)) {
+          const id = p.slice(prefix.length).split("/")[0].split("?")[0];
+          return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+        }
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+function isYouTubeWallBody(html) {
+  return /unusual traffic/i.test(html) && /sorry|recaptcha/i.test(html);
+}
+async function youTubeWallPage(target, url) {
+  const selfBase = url.origin + url.pathname;
+  const vid = youTubeVideoId(target);
+  let title = vid ? ("YouTube video " + vid) : "YouTube", author = "";
+  if (vid) {
+    try {
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 8000);
+      const r = await fetch("https://www.youtube.com/oembed?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + vid) + "&format=json", {
+        headers: { "User-Agent": "Mozilla/5.0 PrometheusProxy/1.0" },
+        signal: ctrl.signal,
+      });
+      clearTimeout(to);
+      if (r.ok) {
+        const j = await r.json();
+        if (j && j.title) title = String(j.title).slice(0, 150);
+        if (j && j.author_name) author = String(j.author_name).slice(0, 100);
+      }
+    } catch (e) {}
+  }
+  const player = vid
+    ? `<div class="player"><iframe src="https://www.youtube-nocookie.com/embed/${escHtml(vid)}" allowfullscreen allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"></iframe></div>`
+    : "";
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>${escHtml(title)} - Prometheus</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
+    + chromeCss()
+    + `.wrap{max-width:860px;margin:0 auto}h1{color:#e6f5e6;font-size:18px;margin:0 0 4px}.by{color:#4ade80;font-size:13px;margin-bottom:12px}`
+    + `.note{background:#221a0e;border:1px solid #7f5c2d;color:#e0c890;font-size:13px;border-radius:8px;padding:10px 14px;margin-bottom:14px;line-height:1.5}`
+    + `.player{position:relative;padding-top:56.25%;border-radius:12px;overflow:hidden;border:1px solid #1f5c2e;background:#000;margin-bottom:14px}`
+    + `.player iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}`
+    + `.row{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}`
+    + `a.btn{padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}`
+    + `a.go{background:#16a34a;color:#fff}a.out{border:1px solid #1f5c2e;color:#4ade80}</style></head>`
+    + `<body><div class="wrap">${homeBar(selfBase, "")}`
+    + `<h1>${escHtml(title)}</h1>`
+    + (author ? `<div class="by">${escHtml(author)}</div>` : "")
+    + `<div class="note">YouTube is rate-limiting this proxy right now, so its own page would only show a bot-check that can&apos;t complete here.${vid ? " Playing the video directly instead &mdash; playback streams from your connection, not the proxy." : ""}</div>`
+    + player
+    + `<div class="row"><a class="btn go" href="${escHtml(url.href)}">Try again through the proxy</a>`
+    + `<a class="btn out" href="${escHtml(target.toString())}" target="_blank" rel="noopener">Open on YouTube</a></div>`
+    + `</div><script>try{parent.postMessage({prometheus:"nav",home:false,url:${safeJsonForScript(target.toString())}},"*")}catch(e){}</script></body></html>`;
+  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+}
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
@@ -1421,6 +1496,16 @@ export default {
     if (loc && upstream.status >= 300 && upstream.status < 400) {
       let abs;
       try { abs = new URL(loc, target).toString(); } catch { abs = loc; }
+      try {
+        const absUrl = new URL(abs);
+        const ah = absUrl.hostname.toLowerCase();
+        const walled = (ah === "www.google.com" || ah === "google.com" || ah.endsWith(".google.com")) && (absUrl.pathname.indexOf("/sorry") === 0 || absUrl.pathname.indexOf("consent") >= 0);
+        const consentYt = ah === "consent.youtube.com" || ah.endsWith(".consent.youtube.com");
+        if ((walled || consentYt) && isYouTubeHost(target.hostname)) {
+          const wall = await youTubeWallPage(target, url);
+          if (wall) return wall;
+        }
+      } catch (e) {}
       const selfBase = url.origin + url.pathname;
       const out = new Headers();
       out.set("location", selfBase + "?url=" + encodeURIComponent(abs));
@@ -1439,6 +1524,10 @@ export default {
     const ctype = (upstream.headers.get("content-type") || "").toLowerCase();
     if (ctype.includes("text/html")) {
       let bodyText = await upstream.text();
+      if (isYouTubeHost(target.hostname) && isYouTubeWallBody(bodyText)) {
+        const wall = await youTubeWallPage(target, url);
+        if (wall) return wall;
+      }
       if (target.hostname.includes("duckduckgo") && isDDGChallenge(bodyText)) {
         return challengeResponse(null, url.href, target.toString(), url.origin + url.pathname);
       }
