@@ -601,11 +601,11 @@ function renderWebResults(items, qq, url, source, page, hasMore, maxPage, force,
   const baseNum = (typeof startNum === "number" && startNum >= 1) ? (startNum | 0) : (((page - 1) * 9) + 1);
   const selfBase = url.origin + url.pathname;
   const cards = items.length ? items.map((it, i) => {
-    const href = selfBase + "?url=" + encodeURIComponent(it.url);
+    const href = px(selfBase, it.url);
     const blurb = (it.desc || "").trim() || fallbackBlurb(it.url);
-    const thumbSrc = it.thumb ? (selfBase + "?url=" + encodeURIComponent(it.thumb)) : "";
+    const thumbSrc = it.thumb ? (px(selfBase, it.thumb)) : "";
     const iconHtml = it.icon
-      ? `<img class="fav" loading="lazy" src="${escHtml(selfBase + "?url=" + encodeURIComponent(it.icon))}" onerror="this.style.display='none'">`
+      ? `<img class="fav" loading="lazy" src="${escHtml(px(selfBase, it.icon))}" onerror="this.style.display='none'">`
       : "";
     const thumbHtml = thumbSrc
       ? `<a class="th" href="${escHtml(href)}"><img loading="lazy" src="${escHtml(thumbSrc)}" alt="" onerror="this.parentNode.style.display='none'"></a>`
@@ -681,9 +681,12 @@ function rewriteYouTubeHtml(bodyText, target, url) {
   function toProxy(u) {
     try {
       var abs = new URL(u, CURRENT_URL).toString();
-      if (abs.indexOf(SELF_BASE + "?url=") === 0 || abs.indexOf(SELF_BASE + "?q=") === 0) return abs;
-      if (!/^https?:\/\//i.test(abs)) return u;
-      return SELF_BASE + "?url=" + encodeURIComponent(abs);
+      var parsed = new URL(abs);
+      if (parsed.origin === location.origin) return abs;
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
+      var rest = parsed.host + parsed.pathname + parsed.search + (parsed.hash || "");
+      if (rest.charAt(0) === "/") rest = rest.slice(1);
+      return SELF_BASE + (parsed.protocol === "http:" ? "/http/" : "/") + rest;
     } catch (e) { return u; }
   }
 
@@ -848,7 +851,7 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     };
   } catch (e) {}
 
-  // Keep History.prototype.pushState / replaceState anchored to ?url=... on
+  // Keep History.prototype.pushState / replaceState anchored to proxied paths on
   // the Worker origin (including empty-string URLs, which would otherwise
   // resolve against <base href="https://www.youtube.com/"> and throw SecurityError).
   function wrapHistory(fnName) {
@@ -1118,8 +1121,8 @@ function rewriteYouTubeHtml(bodyText, target, url) {
   // History.replaceState("/") to throw a cross-origin SecurityError and breaks
   // inline <svg><use href="#..."> icons.
   bodyText = bodyText
-    .replace(/(src|href)="(\/(?:s|yts)\/[^"]*)"/g, (_, attr, path) => `${attr}="${selfBase}?url=${encodeURIComponent(origin + path)}"`)
-    .replace(/(src|href)='(\/(?:s|yts)\/[^']*)'/g, (_, attr, path) => `${attr}='${selfBase}?url=${encodeURIComponent(origin + path)}'`);
+    .replace(/(src|href)="(\/(?:s|yts)\/[^"]*)"/g, (_, attr, path) => `${attr}="${px(selfBase, origin + path)}"`)
+    .replace(/(src|href)='(\/(?:s|yts)\/[^']*)'/g, (_, attr, path) => `${attr}='${px(selfBase, origin + path)}'`);
 
   if (/<head[^>]*>/i.test(bodyText)) {
     return bodyText.replace(/<head[^>]*>/i, (m) => m + shim);
@@ -1349,8 +1352,8 @@ async function braveVideos(query, env, count) {
 }
 function youTubeHomePage(url) {
   const selfBase = url.origin + url.pathname;
-  const ytHome = selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/");
-  const topic = (label) => selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/results?search_query=" + encodeURIComponent(label));
+  const ytHome = px(selfBase, "https://www.youtube.com/");
+  const topic = (label) => px(selfBase, "https://www.youtube.com/results?search_query=" + encodeURIComponent(label));
   const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>YouTube - Prometheus</title>`
@@ -1390,8 +1393,8 @@ function youTubeHomePage(url) {
     + ["Music","Gaming","News","Podcasts","Live","Movies"].map((t) => `<a class="chip" href="${escHtml(topic(t))}">${t}</a>`).join("") + `</div>`
     + `<div class="body"><nav class="rail">`
     + `<a href="${escHtml(ytHome)}"><span class="gi">&#8962;</span><span>Home</span></a>`
-    + `<a href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/shorts/"))}"><span class="gi">&#9889;</span><span>Shorts</span></a>`
-    + `<a href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/feed/subscriptions"))}"><span class="gi">&#9783;</span><span>Subs</span></a>`
+    + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/shorts/"))}"><span class="gi">&#9889;</span><span>Shorts</span></a>`
+    + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/feed/subscriptions"))}"><span class="gi">&#9783;</span><span>Subs</span></a>`
     + `<a href="${escHtml(url.origin + "/")}"><span class="gi">P</span><span>You</span></a></nav>`
     + `<main class="col"><div class="nudge">`
     + `<svg width="140" height="140" viewBox="0 0 140 140" aria-hidden="true"><circle cx="70" cy="70" r="62" fill="#212121"/><rect x="42" y="52" width="44" height="32" rx="8" fill="#717171"/><polygon points="62,60 62,76 76,68" fill="#212121"/><circle cx="98" cy="92" r="10" fill="none" stroke="#717171" stroke-width="4"/><line x1="105" y1="99" x2="116" y2="110" stroke="#717171" stroke-width="4" stroke-linecap="round"/></svg>`
@@ -1403,15 +1406,15 @@ function youTubeHomePage(url) {
 }
 function youTubeGridPage(items, qq, url, estTotal, sourceLabel) {
   const selfBase = url.origin + url.pathname;
-  const ytHome = selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/");
+  const ytHome = px(selfBase, "https://www.youtube.com/");
   const sp = url.searchParams.get("sp") || "";
   const chip = (label, val) => {
     const active = (val === "" && !sp) || (val !== "" && sp.indexOf(val.split("=")[1].slice(0, 6)) === 0);
-    const href = selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/results?search_query=" + encodeURIComponent(qq) + (val ? "&" + val : ""));
+    const href = px(selfBase, "https://www.youtube.com/results?search_query=" + encodeURIComponent(qq) + (val ? "&" + val : ""));
     return `<a class="chip${active ? " on" : ""}" href="${escHtml(href)}">${label}</a>`;
   };
   const rows = items.map((it) =>
-    `<a class="row" href="${escHtml(selfBase + "?url=" + encodeURIComponent(it.url))}">`
+    `<a class="row" href="${escHtml(px(selfBase, it.url))}">`
     + `<span class="th">${it.thumb ? `<img loading="lazy" src="${escHtml(it.thumb)}" alt="">` : ""}`
     + (it.live ? `<span class="du live">LIVE</span>` : (it.dur ? `<span class="du">${escHtml(it.dur)}</span>` : "")) + `</span>`
     + `<span class="in"><span class="ti">${escHtml(it.title)}</span>`
@@ -1466,8 +1469,8 @@ function youTubeGridPage(items, qq, url, estTotal, sourceLabel) {
     + `<div class="chips">${chip("All", "")}${chip("Videos", "sp=EgIQAQ%3D%3D")}${chip("Channels", "sp=EgIQAg%3D%3D")}${chip("Playlists", "sp=EgIQAw%3D%3D")}</div>`
     + `<div class="body"><nav class="rail">`
     + `<a href="${escHtml(ytHome)}"><span class="gi">&#8962;</span><span>Home</span></a>`
-    + `<a href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/feed/trending"))}"><span class="gi">&#9889;</span><span>Trending</span></a>`
-    + `<a href="${escHtml(selfBase + "?url=" + encodeURIComponent("https://www.youtube.com/feed/subscriptions"))}"><span class="gi">&#9783;</span><span>Subs</span></a>`
+    + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/feed/trending"))}"><span class="gi">&#9889;</span><span>Trending</span></a>`
+    + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/feed/subscriptions"))}"><span class="gi">&#9783;</span><span>Subs</span></a>`
     + `<a href="${escHtml(url.origin + "/")}"><span class="gi">P</span><span>You</span></a></nav>`
     + `<main class="col">${range}<div class="list">${rows || "<p>No video results found.</p>"}</div></main></div>`
     + `<script>try{parent.postMessage({prometheus:"nav",home:false,title:${safeJsonForScript(qq + " - YouTube")},url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
@@ -1504,7 +1507,7 @@ function challengeResponse(query, tryHref, directHref, selfBase) {
 // Rewrite DDG search HTML so result links stay inside the proxy.
 function rewriteSearchHtml(bodyText, targetBase, url) {
   const selfBase = url.origin + url.pathname;
-  const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
+  const toProxy = (abs) => px(selfBase, abs);
   const dec = (enc) => decodeURIComponent(String(enc).replace(/\+/g, " "));
   const target = new URL(targetBase);
   bodyText = bodyText.replace(/href="\/\/duckduckgo\.com\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
@@ -1513,6 +1516,33 @@ function rewriteSearchHtml(bodyText, targetBase, url) {
   return bodyText;
 }
 
+function proxiedPath(abs) {
+  const o = (typeof abs === "string") ? new URL(abs) : abs;
+  let rest = o.host + o.pathname + o.search + (o.hash || "");
+  if (rest.startsWith("/")) rest = rest.slice(1);
+  return (o.protocol === "http:" ? "/http/" : "/") + rest;
+}
+function px(base, abs) {
+  return String(base).replace(/\/$/, "") + proxiedPath(abs);
+}
+function targetFromPath(url) {
+  try {
+    const pth = url.pathname;
+    if (!pth || pth === "/" || pth === "/favicon.ico" || pth === "/robots.txt") return "";
+    if (pth.startsWith("/auth/") || pth === "/__prometheus_clear") return "";
+    let rest = pth.slice(1);
+    let proto = "https://";
+    if (rest.startsWith("http/")) { proto = "http://"; rest = rest.slice(5); }
+    else if (rest.startsWith("https/")) { rest = rest.slice(6); }
+    const host = rest.split("/")[0].split("?")[0].split("#")[0];
+    const okHost = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?$/.test(host)
+      || /^(localhost)(:\d+)?$/i.test(host)
+      || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(host);
+    if (!okHost) return "";
+    if (host.toLowerCase().split(":")[0] === url.hostname.toLowerCase()) return "";
+    return proto + rest + url.search;
+  } catch (e) { return ""; }
+}
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -1523,6 +1553,15 @@ export default {
       return new Response(null, { status: 204, headers: h });
     }
     const url = new URL(request.url);
+
+    if ((request.method === "GET" || request.method === "HEAD") && url.searchParams.has("url") && !url.pathname.startsWith("/auth/") && url.pathname !== "/__prometheus_clear") {
+      try {
+        const tu = new URL(url.searchParams.get("url") || "");
+        if (tu.protocol === "http:" || tu.protocol === "https:") {
+          return Response.redirect(url.origin + proxiedPath(tu), 302);
+        }
+      } catch (e) { /* fall through to legacy handling */ }
+    }
 
     if (url.pathname.startsWith("/auth/")) {
       const authRes = await handleAuthRoutes(request, url, env);
@@ -1568,7 +1607,7 @@ export default {
     const ytq = url.searchParams.get("ytq");
     if (ytq && ytq.trim()) {
       const selfYt = url.origin + url.pathname;
-      return Response.redirect(selfYt + "?url=" + encodeURIComponent("https://www.youtube.com/results?search_query=" + ytq.trim()), 302);
+      return Response.redirect(px(selfYt, "https://www.youtube.com/results?search_query=" + ytq.trim()), 302);
     }
     const qq = url.searchParams.get("q");
     if (qq) {
@@ -1576,7 +1615,7 @@ export default {
       const cacheKey = new Request(url.origin + url.pathname + "?q=" + encodeURIComponent(qq) + "&p=" + page + "&v=3");
       if (looksLikeUrl(qq)) {
         const selfBase0 = url.origin + url.pathname;
-        return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(asUrl(qq)), 302);
+        return Response.redirect(px(selfBase0, asUrl(qq)), 302);
       }
       try {
         const hit = await caches.default.match(cacheKey);
@@ -1605,7 +1644,7 @@ export default {
       // Server-side search: POST the query to DDG and return rewritten HTML
       // directly. GETs to /html/ 522 from Workers egress far more often than POSTs.
       const selfBase0 = url.origin + url.pathname;
-      const toProxy0 = (abs) => selfBase0 + "?url=" + encodeURIComponent(abs);
+      const toProxy0 = (abs) => px(selfBase0, abs);
       try {
         const ddgRes = await fetch("https://html.duckduckgo.com/html/", {
           method: "POST",
@@ -1643,7 +1682,7 @@ export default {
         }
       } catch (e) { /* fall through to GET redirect */ }
       const ddg = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(qq);
-      return Response.redirect(selfBase0 + "?url=" + encodeURIComponent(ddg), 302);
+      return Response.redirect(px(selfBase0, ddg), 302);
     }
     if (url.pathname === "/" && !url.searchParams.has("url")) {
       const selfHome = url.origin + url.pathname;
@@ -1664,11 +1703,11 @@ export default {
 
     // Same-origin fallback: relative navigations, subresources, and API calls
     // from an already-proxied page (e.g. YouTube's /results, /watch,
-    // /youtubei/*, /s/*) carry no ?url= of their own.
-    if (!url.searchParams.has("url") && !url.searchParams.has("q") && url.pathname !== "/") {
-      // First-class YouTube page routes: redirect directly into ?url=... so
-      // searching or clicking inside YouTube works even when browsers block
-      // third-party cookies or strip ?url= from Referer.
+    // /youtubei/*, /s/*) carry no target of their own.
+    if (!url.searchParams.has("url") && !url.searchParams.has("q") && !url.searchParams.has("ytq") && url.pathname !== "/" && !targetFromPath(url)) {
+      // First-class YouTube page routes: redirect directly into clean proxy
+      // paths so searching or clicking inside YouTube works even when
+      // browsers block third-party cookies or strip Referer.
       if (
         url.pathname === "/results"
         || url.pathname === "/watch" || url.pathname === "/watch/"
@@ -1682,7 +1721,7 @@ export default {
         || url.pathname.startsWith("/@")
       ) {
         const ytDest = "https://www.youtube.com" + url.pathname + url.search;
-        return Response.redirect(url.origin + "/?url=" + encodeURIComponent(ytDest), 302);
+        return Response.redirect(url.origin + proxiedPath(ytDest), 302);
       }
 
       const ref = request.headers.get("Referer") || "";
@@ -1693,6 +1732,10 @@ export default {
         refBase = refUrl.origin + refUrl.pathname;
         const rt = refUrl.searchParams.get("url");
         if (rt) refTarget = new URL(rt);
+        else {
+          const rtp = targetFromPath(refUrl);
+          if (rtp) refTarget = new URL(rtp);
+        }
       } catch (e) {}
       if (!refTarget) {
         const cookieHdr = request.headers.get("Cookie") || "";
@@ -1713,7 +1756,7 @@ export default {
         refTarget = new URL("https://www.youtube.com/");
       }
       if (!refTarget) {
-        return new Response("Not found. Open pages through ?url=<encoded-target>.", { status: 404 });
+        return new Response("Not found. Open pages as /example.com/path.", { status: 404 });
       }
       let sub;
       try {
@@ -1752,7 +1795,7 @@ export default {
         let abs;
         try { abs = new URL(sloc, sub).toString(); } catch { abs = sloc; }
         const out = new Headers();
-        out.set("location", refBase + "?url=" + encodeURIComponent(abs));
+        out.set("location", proxiedPath(abs));
         appendProxiedSetCookies(subUp.headers, out, sub.hostname);
         return new Response(null, { status: subUp.status, headers: out });
       }
@@ -1768,7 +1811,7 @@ export default {
       return new Response(subUp.body, { status: subUp.status, headers: outH });
     }
 
-    const targetRaw = url.searchParams.get("url") || "";
+    const targetRaw = url.searchParams.get("url") || targetFromPath(url) || "";
     let target;
     try {
       target = new URL(targetRaw);
@@ -1827,7 +1870,7 @@ export default {
       } catch (e) {}
       const selfBase = url.origin + url.pathname;
       const out = new Headers();
-      out.set("location", selfBase + "?url=" + encodeURIComponent(abs));
+      out.set("location", proxiedPath(abs));
       appendProxiedSetCookies(upstream.headers, out, target.hostname);
       return new Response(null, { status: upstream.status, headers: out });
     }
@@ -1877,7 +1920,7 @@ export default {
         bodyText = rewriteYouTubeHtml(bodyText, target, url);
       } else {
         const selfBase = url.origin + url.pathname;
-        const toProxy = (abs) => selfBase + "?url=" + encodeURIComponent(abs);
+        const toProxy = (abs) => px(selfBase, abs);
         const dec = (enc) => decodeURIComponent(String(enc).replace(/\+/g, " "));
         bodyText = bodyText.replace(/href="\/\/duckduckgo\.com\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
         bodyText = bodyText.replace(/href="\/html\/\?uddg=([^"&]+)"/g, (m, enc) => { try { return `href="${toProxy(dec(enc))}"`; } catch (e) { return m; } });
