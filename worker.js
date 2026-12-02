@@ -170,13 +170,17 @@ function rewriteYouTubeHtml(bodyText, target, url) {
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
       var h = parsed.hostname.toLowerCase();
       if (h === "www.youtube-nocookie.com" || h === "youtube-nocookie.com") return false;
-      return h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be" || h.endsWith(".googlevideo.com");
+      return h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be"
+        || h.endsWith(".googlevideo.com") || h === "www.gstatic.com" || h === "gstatic.com";
     } catch (e) { return false; }
   }
 
   function isTelemetryUrl(u) {
     try {
-      var p = new URL(u, CURRENT_URL).pathname;
+      var parsed = new URL(u, CURRENT_URL);
+      var h = parsed.hostname.toLowerCase();
+      if (h === "googleads.g.doubleclick.net" || h.endsWith(".doubleclick.net")) return true;
+      var p = parsed.pathname;
       return p.indexOf("/api/stats/") === 0 || p.indexOf("/youtubei/v1/log_event") === 0 || p === "/ptracking" || p === "/generate_204";
     } catch (e) { return false; }
   }
@@ -242,35 +246,63 @@ function rewriteYouTubeHtml(bodyText, target, url) {
   // Hook XMLHttpRequest so legacy XHR API/player requests stay in-proxy.
   try {
     var origXhrOpen = XMLHttpRequest.prototype.open;
+    var origXhrSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function(method, u) {
       try {
-        if (typeof u === "string" && shouldProxyRequest(u)) {
-          var args = Array.prototype.slice.call(arguments);
-          args[1] = toProxy(u);
-          return origXhrOpen.apply(this, args);
+        if (typeof u === "string") {
+          if (isTelemetryUrl(u)) {
+            this.__prometheusDrop = true;
+            return;
+          }
+          if (shouldProxyRequest(u)) {
+            var args = Array.prototype.slice.call(arguments);
+            args[1] = toProxy(u);
+            return origXhrOpen.apply(this, args);
+          }
         }
       } catch (e) {}
       return origXhrOpen.apply(this, arguments);
     };
+    XMLHttpRequest.prototype.send = function() {
+      if (this.__prometheusDrop) return;
+      return origXhrSend.apply(this, arguments);
+    };
   } catch (e) {}
 
-  // Keep history.pushState / replaceState anchored to ?url=... on the Worker.
+  // Keep History.prototype.pushState / replaceState anchored to ?url=... on
+  // the Worker origin (including empty-string URLs, which would otherwise
+  // resolve against <base href="https://www.youtube.com/"> and throw SecurityError).
   function wrapHistory(fnName) {
     try {
-      var orig = history[fnName];
-      history[fnName] = function(state, title, u) {
-        if (u != null && u !== "") {
-          try {
-            var abs = new URL(String(u), CURRENT_URL).toString();
-            if (/^https?:\/\//i.test(abs)) {
-              CURRENT_URL = abs;
-              u = toProxy(abs);
-              notifyParent();
-              schedulePlayerCheck();
+      var orig = History.prototype[fnName];
+      History.prototype[fnName] = function(state, title, u) {
+        var nextArg = u;
+        if (arguments.length >= 3) {
+          if (u == null || u === "") {
+            nextArg = location.href;
+          } else {
+            try {
+              var abs = new URL(String(u), CURRENT_URL).toString();
+              if (/^https?:\/\//i.test(abs)) {
+                CURRENT_URL = abs;
+                nextArg = toProxy(abs);
+                notifyParent();
+                schedulePlayerCheck();
+              } else {
+                nextArg = location.href;
+              }
+            } catch (e) {
+              nextArg = location.href;
             }
-          } catch (e) {}
+          }
         }
-        return orig.call(history, state, title, u);
+        try {
+          return arguments.length >= 3
+            ? orig.call(this, state, title, nextArg)
+            : orig.call(this, state, title);
+        } catch (e) {
+          try { return orig.call(this, state, title, location.href); } catch (e2) {}
+        }
       };
     } catch (e) {}
   }
@@ -776,6 +808,9 @@ export default {
     headers.set("Referer", target.origin + "/");
     if (!["GET", "HEAD"].includes(request.method) || isYouTubeHost(target.hostname)) {
       headers.set("Origin", target.origin);
+    }
+    if (isYouTubeHost(target.hostname)) {
+      headers.set("Cookie", "SOCS=CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb");
     }
     if (!headers.has("Accept-Language")) {
       headers.set("Accept-Language", "en-US,en;q=0.9");
