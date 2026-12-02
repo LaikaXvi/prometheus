@@ -276,6 +276,22 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     }
   } catch (e) {}
 
+  function isMediaChunkUrl(u) {
+    try {
+      var parsed = new URL(u, CURRENT_URL);
+      return parsed.hostname.toLowerCase().endsWith(".googlevideo.com") && parsed.pathname.indexOf("/videoplayback") === 0;
+    } catch (e) { return false; }
+  }
+
+  var mediaFailCount = 0;
+  function noteMediaFailure() {
+    mediaFailCount++;
+    if (mediaFailCount >= 2) {
+      var vid = getVideoId(CURRENT_URL);
+      if (vid) mountEmbed(vid, lastPlayTime);
+    }
+  }
+
   // Hook fetch() so YouTube's /youtubei/v1/* POSTs and media calls stay in-proxy.
   try {
     var origFetch = window.fetch;
@@ -287,7 +303,18 @@ function rewriteYouTubeHtml(bodyText, target, url) {
           if (shouldProxyRequest(s)) {
             var nextInit = init ? Object.assign({}, init) : {};
             if (nextInit.mode === "cors" || nextInit.mode === "no-cors") nextInit.mode = "same-origin";
-            return origFetch.call(window, toProxy(s), nextInit);
+            var isChunk = isMediaChunkUrl(s);
+            var p1 = origFetch.call(window, toProxy(s), nextInit);
+            if (isChunk) {
+              return p1.then(function(res) {
+                if (res && (res.status === 403 || res.status === 530 || res.status >= 500)) noteMediaFailure();
+                return res;
+              }, function(err) {
+                noteMediaFailure();
+                throw err;
+              });
+            }
+            return p1;
           }
         } else if (input instanceof Request) {
           var ru = input.url;
@@ -300,13 +327,27 @@ function rewriteYouTubeHtml(bodyText, target, url) {
               signal: input.signal
             }, init || {});
             if (reqInit.mode === "cors" || reqInit.mode === "no-cors") reqInit.mode = "same-origin";
+            var isChunk2 = isMediaChunkUrl(ru);
+            var runReq = function() {
+              var p2 = origFetch.call(window, toProxy(ru), reqInit);
+              if (isChunk2) {
+                return p2.then(function(res) {
+                  if (res && (res.status === 403 || res.status === 530 || res.status >= 500)) noteMediaFailure();
+                  return res;
+                }, function(err) {
+                  noteMediaFailure();
+                  throw err;
+                });
+              }
+              return p2;
+            };
             if (reqInit.method !== "GET" && reqInit.method !== "HEAD" && !(init && "body" in init)) {
               return input.clone().arrayBuffer().then(function(buf) {
                 if (buf && buf.byteLength) reqInit.body = buf;
-                return origFetch.call(window, toProxy(ru), reqInit);
+                return runReq();
               });
             }
-            return origFetch.call(window, toProxy(ru), reqInit);
+            return runReq();
           }
         }
       } catch (e) {}
@@ -321,6 +362,7 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     var origXhrSetHeader = XMLHttpRequest.prototype.setRequestHeader;
     XMLHttpRequest.prototype.open = function(method, u) {
       this.__prometheusDrop = false;
+      this.__prometheusChunk = false;
       try {
         if (typeof u === "string") {
           if (isTelemetryUrl(u)) {
@@ -328,6 +370,7 @@ function rewriteYouTubeHtml(bodyText, target, url) {
             return;
           }
           if (shouldProxyRequest(u)) {
+            this.__prometheusChunk = isMediaChunkUrl(u);
             var args = Array.prototype.slice.call(arguments);
             args[1] = toProxy(u);
             return origXhrOpen.apply(this, args);
@@ -342,6 +385,12 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     };
     XMLHttpRequest.prototype.send = function() {
       if (this.__prometheusDrop) return;
+      if (this.__prometheusChunk) {
+        this.addEventListener("load", function() {
+          if (this.status === 403 || this.status === 530 || this.status >= 500) noteMediaFailure();
+        });
+        this.addEventListener("error", function() { noteMediaFailure(); });
+      }
       return origXhrSend.apply(this, arguments);
     };
   } catch (e) {}
@@ -456,6 +505,7 @@ function rewriteYouTubeHtml(bodyText, target, url) {
   var mountedVid = null;
   var checkTimer = null;
   var deadlineTimer = null;
+  var lastPlayTime = 0;
 
   function findPlayerHost() {
     var sels = [
@@ -478,10 +528,23 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     return null;
   }
 
+  function recordPlayTime() {
+    try {
+      var vids = document.querySelectorAll("video");
+      for (var i = 0; i < vids.length; i++) {
+        var v = vids[i];
+        if (v && typeof v.currentTime === "number" && isFinite(v.currentTime) && v.currentTime > lastPlayTime) {
+          lastPlayTime = v.currentTime;
+        }
+      }
+    } catch (e) {}
+  }
+
   function hasNativeError() {
     var errSels = [
       ".ytp-error",
       ".ytp-error-content-wrap",
+      ".ytp-error-content",
       "yt-player-error-message-renderer",
       "#error-screen"
     ];
@@ -489,6 +552,12 @@ function rewriteYouTubeHtml(bodyText, target, url) {
       var el = document.querySelector(errSels[i]);
       if (el && !el.hidden && el.offsetHeight > 0 && (el.textContent || "").trim().length > 0) return true;
     }
+    try {
+      var vids = document.querySelectorAll("video");
+      for (var j = 0; j < vids.length; j++) {
+        if (vids[j] && vids[j].error) return true;
+      }
+    } catch (e) {}
     try {
       var pr = window.ytInitialPlayerResponse;
       if (pr && pr.playabilityStatus && pr.playabilityStatus.status && pr.playabilityStatus.status !== "OK") {
@@ -508,11 +577,15 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     return false;
   }
 
-  function mountEmbed(vid) {
+  function mountEmbed(vid, startSeconds) {
     if (!vid || mountedVid === vid) return;
     var host = findPlayerHost();
     if (!host) return;
+    recordPlayTime();
+    var startSec = Math.floor(typeof startSeconds === "number" && startSeconds > 0 ? startSeconds : lastPlayTime);
     mountedVid = vid;
+    clearInterval(checkTimer);
+    clearTimeout(deadlineTimer);
     try {
       var vids = document.querySelectorAll("video");
       for (var i = 0; i < vids.length; i++) {
@@ -530,7 +603,8 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     } catch (e) {}
     var iframe = document.createElement("iframe");
     iframe.setAttribute("data-prometheus-embed", vid);
-    iframe.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(vid) + "?rel=0";
+    iframe.src = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(vid)
+      + "?rel=0&autoplay=1" + (startSec > 2 ? ("&start=" + startSec) : "");
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
     iframe.allowFullscreen = true;
     iframe.referrerPolicy = "strict-origin-when-cross-origin";
@@ -544,25 +618,30 @@ function rewriteYouTubeHtml(bodyText, target, url) {
     var vid = getVideoId(CURRENT_URL);
     if (!vid) {
       mountedVid = null;
+      lastPlayTime = 0;
+      mediaFailCount = 0;
       return;
     }
     if (mountedVid && mountedVid !== vid) {
       mountedVid = null;
+      lastPlayTime = 0;
+      mediaFailCount = 0;
       var stale = document.querySelectorAll("iframe[data-prometheus-embed]");
       for (var i = 0; i < stale.length; i++) stale[i].remove();
     }
+    // Keep monitoring for the full lifetime of the watch page so mid-video
+    // native playback failures (e.g. rotating-IP googlevideo 403 / .ytp-error)
+    // automatically swap to the embed player at the current timestamp.
     checkTimer = setInterval(function() {
       if (mountedVid === vid) { clearInterval(checkTimer); return; }
-      if (hasWorkingVideo()) { clearInterval(checkTimer); clearTimeout(deadlineTimer); return; }
+      recordPlayTime();
       if (hasNativeError()) {
-        mountEmbed(vid);
-        if (mountedVid === vid) { clearInterval(checkTimer); clearTimeout(deadlineTimer); }
+        mountEmbed(vid, lastPlayTime);
       }
-    }, 400);
+    }, 650);
     deadlineTimer = setTimeout(function() {
       if (mountedVid === vid) return;
-      if (!hasWorkingVideo()) mountEmbed(vid);
-      clearInterval(checkTimer);
+      if (!hasWorkingVideo()) mountEmbed(vid, lastPlayTime);
     }, 5500);
   }
 
