@@ -1257,6 +1257,82 @@ async function youTubeWallPage(target, url) {
     + `</div><script>try{parent.postMessage({prometheus:"nav",home:false,url:${safeJsonForScript(target.toString())}},"*")}catch(e){}</script></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
 }
+function hasYtVideos(html) {
+  const m = html.match(/"videoRenderer":\{"videoId":"[A-Za-z0-9_-]{11}"/g);
+  return (m ? m.length : 0) >= 3;
+}
+async function braveVideos(query, env, count) {
+  try {
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), 12000);
+    const r = await fetch("https://api.search.brave.com/res/v1/videos/search?q=" + encodeURIComponent(query) + "&count=" + (count || 20), {
+      headers: { "Accept": "application/json", "X-Subscription-Token": env.BRAVE_KEY },
+      signal: ctrl.signal,
+    });
+    clearTimeout(to);
+    if (!r.ok) return [];
+    const j = await r.json();
+    const raw = (j && Array.isArray(j.results)) ? j.results : [];
+    return raw.filter((x) => x && typeof x.url === "string").map((x) => {
+      let id = "";
+      const m = String(x.url).match(/[?&]v=([A-Za-z0-9_-]{11})/);
+      if (m) id = m[1];
+      let thumb = (x.thumbnail && x.thumbnail.src) || "";
+      if (!thumb && id) thumb = "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg";
+      const v = x.video || {};
+      return {
+        url: x.url,
+        title: String(x.title || x.url).slice(0, 120),
+        desc: String(x.description || "").slice(0, 200),
+        dur: String(v.duration || ""),
+        views: typeof v.views === "number" ? v.views.toLocaleString("en-US") : "",
+        ch: String((v.author && v.author.name) || v.creator || ""),
+        thumb: String(thumb),
+      };
+    });
+  } catch (e) { return []; }
+}
+function youTubeHomePage(url) {
+  const selfBase = url.origin + url.pathname;
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>YouTube - Prometheus</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
+    + chromeCss() + heroCss()
+    + `.wrap{max-width:640px;margin:0 auto}</style></head>`
+    + `<body><div class="wrap">${homeBar(selfBase, "")}`
+    + `<div style="text-align:center;padding:48px 0 0"><h1 style="color:#e6f5e6;font-size:34px;margin:0 0 6px">YouTube</h1>`
+    + `<p style="color:#6a9a6a;font-size:14px;margin:0 0 24px">Search videos, rendered inside the proxy when YouTube itself will not load.</p>`
+    + `<form action="${escHtml(selfBase)}" method="get"><div style="display:flex;gap:8px"><input name="ytq" value="" placeholder="Search YouTube" autocomplete="off" style="flex:1;padding:14px 18px;border-radius:12px;border:1px solid #1f5c2e;background:#0e160e;color:#e6f5e6;font-size:16px"><button type="submit" style="padding:14px 26px;border-radius:12px;border:0;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;font-size:16px">Go</button></div></form>`
+    + `</div></div><script>try{parent.postMessage({prometheus:"nav",home:false,title:"YouTube - Prometheus",url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
+  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+}
+function youTubeGridPage(items, qq, url) {
+  const selfBase = url.origin + url.pathname;
+  const cards = items.map((it) =>
+    `<a class="yt" href="${escHtml(selfBase + "?url=" + encodeURIComponent(it.url))}">`
+    + `<span class="th">${it.thumb ? `<img loading="lazy" src="${escHtml(it.thumb)}">` : ""}${it.dur ? `<span class="du">${escHtml(it.dur)}</span>` : ""}</span>`
+    + `<span class="ti">${escHtml(it.title)}</span>`
+    + `<span class="me">${escHtml([it.ch, it.views ? it.views + " views" : ""].filter(Boolean).join(" \u2022 "))}</span></a>`).join("");
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width,initial-scale=1">`
+    + `<title>${escHtml(qq)} - YouTube - Prometheus</title>`
+    + `<style>body{background:#0a0f0a;color:#c9e6c9;font-family:system-ui,sans-serif;margin:0;padding:24px}`
+    + chromeCss()
+    + `.wrap{max-width:900px;margin:0 auto}.grid{display:grid;grid-template-columns:1fr;gap:20px}`
+    + `@media(min-width:700px){.grid{grid-template-columns:1fr 1fr}}`
+    + `a.yt{display:block;text-decoration:none;color:#c9e6c9}`
+    + `.th{position:relative;display:block;border-radius:10px;overflow:hidden;border:1px solid #1f5c2e;background:#000}`
+    + `.th img{width:100%;display:block;aspect-ratio:16/9;object-fit:cover}`
+    + `.du{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.8);color:#fff;font-size:12px;padding:2px 6px;border-radius:4px}`
+    + `.ti{display:block;color:#e6f5e6;font-size:15px;font-weight:600;margin:8px 0 2px;line-height:1.4}`
+    + `.me{display:block;color:#6a9a6a;font-size:12px}</style></head>`
+    + `<body><div class="wrap">${homeBar(selfBase, "")}`
+    + `<div class="grid">${cards || "<p>No video results found.</p>"}</div>`
+    + `<div class="src">Video results via Brave, rendered inside the proxy. Links open inside the proxy.</div>`
+    + `</div><script>try{parent.postMessage({prometheus:"nav",home:false,title:${safeJsonForScript(qq + " - YouTube - Prometheus")},url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
+  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+}
 function escHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 }
@@ -1629,6 +1705,19 @@ export default {
       if (isYouTubeHost(target.hostname) && isYouTubeWallBody(bodyText)) {
         const wall = await youTubeWallPage(target, url);
         if (wall) return wall;
+      }
+      if (isYouTubeHost(target.hostname)) {
+        const yh = target.hostname.toLowerCase();
+        const yp = target.pathname;
+        const isYtHome = (yh === "youtube.com" || yh === "www.youtube.com" || yh === "m.youtube.com") && (yp === "/" || yp === "");
+        const yq = (yh === "youtube.com" || yh === "www.youtube.com" || yh === "m.youtube.com") && yp === "/results" ? (target.searchParams.get("search_query") || "") : "";
+        if (isYtHome && !hasYtVideos(bodyText)) {
+          return youTubeHomePage(url);
+        }
+        if (yq && !hasYtVideos(bodyText) && env && env.BRAVE_KEY) {
+          const vitems = await braveVideos(yq, env, 20);
+          if (vitems.length) return youTubeGridPage(vitems.slice(0, 20), yq, url);
+        }
       }
       if (target.hostname.includes("duckduckgo") && isDDGChallenge(bodyText)) {
         return challengeResponse(null, url.href, target.toString(), url.origin + url.pathname);
