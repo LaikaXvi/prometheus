@@ -41,6 +41,7 @@ function parseCookies(cookieHeader) {
 function cookieHostKey(hostname) {
   let h = (hostname || "").toLowerCase();
   if (h === "youtu.be" || h === "youtube.com" || h.endsWith(".youtube.com")) return "youtube_com";
+  if (h === "accounts.google.com" || h.endsWith(".accounts.google.com")) return "accounts_google_com";
   h = h.replace(/^www\./, "").replace(/[^a-z0-9]/g, "_");
   return h.slice(0, 48) || "site";
 }
@@ -51,9 +52,10 @@ function buildUpstreamCookieHeader(request, targetHostname) {
   const pairs = [];
   let hasSocs = false;
   let hasConsent = false;
-  for (const [k, v] of cookies) {
+  for (const [k0, v] of cookies) {
+    let k = k0;
     if (!k.startsWith(prefix)) continue;
-    const rawName = k.slice(prefix.length);
+    const rawName = k.slice(prefix.length).replace(/^_+/, "");
     if (!rawName) continue;
     const ln = rawName.toLowerCase();
     if (ln === "socs") hasSocs = true;
@@ -90,6 +92,11 @@ function appendProxiedSetCookies(upstreamHeaders, outHeaders, targetHostname) {
     const name = parts[0].slice(0, eq).trim();
     const val = parts[0].slice(eq + 1).trim();
     if (!name || name.startsWith("prometheus_") || name.startsWith("pck_")) continue;
+    if (name === "__Host-GAPS" || name === "__Secure-3PSID" || name === "__Secure-3PSIDCC" || /^[A-Za-z0-9_-]+$/.test(name) && /GAPS|SID|SSID|APISID|SAPISID|HSID|SSID|NID|1P_JAR|OGPC|OGP|CONSENT|SOCS|AEC/i.test(name)) {
+      const bare = name.replace(/^__Host-/, "").replace(/^__Secure-/, "");
+      try { outHeaders.append("Set-Cookie", `${prefix}_${bare}=${val}; Path=/; SameSite=None; Secure`); } catch (e) {}
+      continue;
+    }
     const keptAttrs = [];
     for (let i = 1; i < parts.length; i++) {
       const low = parts[i].toLowerCase();
@@ -698,8 +705,28 @@ function rewriteYouTubeHtml(bodyText, target, url) {
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
       var h = parsed.hostname.toLowerCase();
       if (h === "www.youtube-nocookie.com" || h === "youtube-nocookie.com") return false;
-      return h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be"
-        || h.endsWith(".googlevideo.com") || h === "www.gstatic.com" || h === "gstatic.com";
+      if (h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be"
+        || h.endsWith(".googlevideo.com") || h === "www.gstatic.com" || h === "gstatic.com") return true;
+      if (h === "accounts.google.com" || h.endsWith(".accounts.google.com")) return true;
+      try {
+        var ch = new URL(CURRENT_URL).hostname.toLowerCase();
+        if ((ch === "accounts.google.com" || ch.endsWith(".accounts.google.com")
+          || ch === "mail.google.com" || ch.endsWith(".mail.google.com"))
+          && (h === "ssl.gstatic.com" || h.endsWith(".ssl.gstatic.com")
+            || h === "www.gstatic.com" || h === "gstatic.com"
+            || h === "apis.google.com" || h.endsWith(".apis.google.com")
+            || h === "play.google.com" || h.endsWith(".play.google.com"))) return true;
+      } catch (eG) {}
+      try {
+        var cur = new URL(CURRENT_URL);
+        if (cur.hostname.toLowerCase() === h) return true;
+        var baseHost = cur.hostname.toLowerCase().replace(/^www\./, "");
+        var targHost = h.replace(/^www\./, "");
+        if (baseHost === targHost || targHost.endsWith("." + baseHost) || baseHost.endsWith("." + targHost)) return true;
+        if ((h === "accounts.google.com" || h.endsWith(".accounts.google.com"))
+          && (cur.hostname.toLowerCase() === "mail.google.com" || cur.hostname.toLowerCase().endsWith(".mail.google.com"))) return true;
+      } catch (e2) {}
+      return false;
     } catch (e) { return false; }
   }
 
@@ -1964,15 +1991,50 @@ export default {
       const fwd = new Headers();
       for (const [k, v] of request.headers) {
         const lk = k.toLowerCase();
-        if (HOP_HEADERS.has(lk) || STRIP_REQ.has(lk) || lk === "cookie") continue;
+        if (HOP_HEADERS.has(lk) || STRIP_REQ.has(lk)) continue;
+        if (lk === "cookie") continue;
         try { fwd.set(k, v); } catch (e) {}
       }
-      const subCookie = buildUpstreamCookieHeader(request, sub.hostname);
-      if (subCookie) fwd.set("Cookie", subCookie);
+      let subCookie = "";
+      try {
+        const ctype = (request.headers.get("Content-Type") || "").toLowerCase();
+        const isLoginPost = request.method === "POST" && (sub.pathname.indexOf("/AccountsSignInUi/data") === 0 || sub.pathname.indexOf("/signin/challenge") === 0);
+        if (!isLoginPost) subCookie = buildUpstreamCookieHeader(request, sub.hostname);
+      } catch (eCk) { subCookie = ""; }
+      if (subCookie) {
+        fwd.set("Cookie", subCookie);
+      } else {
+        try {
+          var refHost2 = "";
+          try { refHost2 = new URL(ref).hostname.toLowerCase(); } catch (e3) {}
+          var sh2 = (sub.hostname || "").toLowerCase();
+          var sameFlow2 = (sh2 === "accounts.google.com" || sh2.endsWith(".accounts.google.com"))
+            && (refHost2 === "accounts.google.com" || refHost2.endsWith(".accounts.google.com")
+              || refHost2 === "mail.google.com" || refHost2.endsWith(".mail.google.com"));
+          if (sameFlow2) {
+            const gCookie2 = buildUpstreamCookieHeader(request, "accounts.google.com");
+            if (gCookie2) fwd.set("Cookie", gCookie2);
+          }
+        } catch (e3) {}
+      }
       fwd.set("Referer", refTarget.toString());
       if (!["GET", "HEAD"].includes(request.method) || isYouTubeHost(sub.hostname)) {
         fwd.set("Origin", sub.origin);
       }
+      try {
+        var refHost = "";
+        try { refHost = new URL(ref).hostname.toLowerCase(); } catch (e2) {}
+        var sh = sub.hostname.toLowerCase();
+        var sameGoogleLoginFlow = (sh === "accounts.google.com" || sh.endsWith(".accounts.google.com"))
+          && (refHost === "accounts.google.com" || refHost.endsWith(".accounts.google.com")
+            || refHost === "mail.google.com" || refHost.endsWith(".mail.google.com"));
+        if (sameGoogleLoginFlow) {
+          try {
+            const g2 = buildUpstreamCookieHeader(request, "accounts.google.com");
+            if (g2) fwd.set("Cookie", g2);
+          } catch (eFill) {}
+        }
+      } catch (e2) {}
       let subUp;
       try {
         subUp = await fetch(sub.toString(), {
@@ -2055,7 +2117,26 @@ export default {
     if (!["GET", "HEAD"].includes(request.method) || isYouTubeHost(target.hostname)) {
       headers.set("Origin", target.origin);
     }
-    const upCookie = buildUpstreamCookieHeader(request, target.hostname);
+    let upCookie = "";
+    try {
+      const rc = request.headers.get("Cookie") || "";
+      const ctypeM = (request.headers.get("Content-Type") || "").toLowerCase();
+      const isLoginPostM = request.method === "POST" && (target.pathname.indexOf("/AccountsSignInUi/data") === 0 || target.pathname.indexOf("/signin/challenge") === 0);
+      if (/(?:^|;\s*)prometheus_identity=/.test(rc)) {
+        upCookie = buildUpstreamCookieHeader(request, target.hostname);
+      } else if (!isLoginPostM) {
+        upCookie = buildUpstreamCookieHeader(request, target.hostname);
+        if (!upCookie) {
+          const inCookies = parseCookies(rc);
+          const direct = [];
+          for (const [k, v] of inCookies) {
+            if (k === "prometheus_origin" || k === "prometheus_session" || k === "prometheus_identity" || k === "prometheus_oauth_state" || k.startsWith("pck_")) continue;
+            if (/^[A-Za-z0-9_.-]+$/.test(k)) direct.push(k + "=" + v);
+          }
+          if (direct.length) upCookie = direct.join("; ");
+        }
+      }
+    } catch (eC) { upCookie = buildUpstreamCookieHeader(request, target.hostname); }
     if (upCookie) {
       headers.set("Cookie", upCookie);
     }
@@ -2065,6 +2146,7 @@ export default {
     headers.set("User-Agent", request.headers.get("User-Agent") || "Mozilla/5.0 PrometheusProxy/1.0");
 
     let upstream;
+    let upstreamNote = "";
     try {
       upstream = await fetch(target.toString(), {
         method: request.method,
@@ -2072,10 +2154,19 @@ export default {
         body: ["GET", "HEAD"].includes(request.method) ? undefined : request.body,
         redirect: "manual",
       });
+      if (upstream.status === 401 && /(^|\.)accounts\.google\.com$/i.test(target.hostname)) {
+        upstreamNote = "Google rejected the proxied sign-in call without the browser session cookies.";
+      }
     } catch (e) {
       return new Response("Upstream fetch failed: " + (e && e.message ? e.message : e), { status: 502 });
     }
 
+    if (upstream.status === 401 && /(^|\.)accounts\.google\.com$/i.test(target.hostname)) {
+      return new Response("Google rejected the proxied sign-in call (401) without the browser session cookies. Sign in via the Prometheus drawer\u2019s Google sign-in instead of the embedded form.", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" },
+      });
+    }
     // Rewrite redirects to stay inside the proxy while preserving session cookies.
     const loc = upstream.headers.get("location");
     if (loc && upstream.status >= 300 && upstream.status < 400) {
@@ -2158,6 +2249,18 @@ export default {
       }
       rwHeaders.set("Access-Control-Allow-Origin", "*");
       rwHeaders.append("Set-Cookie", "prometheus_origin=" + encodeURIComponent(target.origin) + "; Path=/; SameSite=None; Secure");
+      if (upstreamNote) {
+        const note = `<div style="background:#221014;border:1px solid #7f2d2d;color:#e0a0a0;border-radius:8px;padding:10px 14px;font-size:13px;margin:12px 0">Google sign-in needs its own session here (${escHtml(upstreamNote)}). If this page asks you to sign in again, use the Prometheus drawer&apos;s Google sign-in instead of the embedded form.</div>`;
+        if (/<body[^>]*>/i.test(bodyText)) bodyText = bodyText.replace(/<body[^>]*>/i, (m) => m + note);
+        else bodyText = note + bodyText;
+        const rwHeaders2 = new Headers();
+        for (const kv of rwHeaders) {
+          if (kv[0].toLowerCase() === "content-length") continue;
+          try { rwHeaders2.append(kv[0], kv[1]); } catch (e) {}
+        }
+        rwHeaders2.set("Access-Control-Allow-Origin", "*");
+        return new Response(bodyText, { status: 200, headers: rwHeaders2 });
+      }
       return new Response(bodyText, { status: upstream.status, headers: rwHeaders });
     }
     // No framing restrictions of our own; allow the Pages frontend to frame us.
