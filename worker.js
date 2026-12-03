@@ -1694,6 +1694,22 @@ function rewriteSearchHtml(bodyText, targetBase, url) {
   return bodyText;
 }
 
+// Google-style hosts (and a few others) redirect with a root-relative
+// Location whose first segment is actually a different hostname, e.g.
+// Location: /accounts.google.com/ServiceLogin?... from mail.google.com.
+// Resolve those against the parent domain's root before proxying.
+function resolveRedirectLocation(loc, base) {
+  try {
+    const u = new URL(loc, base);
+    if (loc.startsWith("/") && !loc.startsWith("//")) {
+      const segs = u.pathname.split("/");
+      if (segs.length >= 2 && segs[1] && segs[1].indexOf(".") !== -1) {
+        return new URL("https://" + segs[1] + u.pathname.slice(segs[1].length + 1) + u.search + u.hash);
+      }
+    }
+    return u;
+  } catch (e) { return loc; }
+}
 function proxiedPath(abs) {
   const o = (typeof abs === "string") ? new URL(abs) : abs;
   let rest = o.host + o.pathname + o.search + (o.hash || "");
@@ -1971,7 +1987,7 @@ export default {
       const sloc = subUp.headers.get("location");
       if (sloc && subUp.status >= 300 && subUp.status < 400) {
         let abs;
-        try { abs = new URL(sloc, sub).toString(); } catch { abs = sloc; }
+        try { abs = resolveRedirectLocation(sloc, sub).toString(); } catch { abs = sloc; }
         const out = new Headers();
         out.set("location", proxiedPath(abs));
         appendProxiedSetCookies(subUp.headers, out, sub.hostname);
@@ -2064,7 +2080,7 @@ export default {
     const loc = upstream.headers.get("location");
     if (loc && upstream.status >= 300 && upstream.status < 400) {
       let abs;
-      try { abs = new URL(loc, target).toString(); } catch { abs = loc; }
+      try { abs = resolveRedirectLocation(loc, target).toString(); } catch { abs = loc; }
       try {
         const absUrl = new URL(abs);
         const ah = absUrl.hostname.toLowerCase();
