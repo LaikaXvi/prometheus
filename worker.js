@@ -1351,10 +1351,170 @@ async function braveVideos(query, env, count) {
     });
   } catch (e) { return []; }
 }
-function youTubeHomePage(url) {
+function formatRelDate(iso) {
+  if (!iso) return "";
+  try {
+    const diff = Math.max(0, Date.now() - Date.parse(iso));
+    const mins = Math.floor(diff / 60000);
+    if (mins < 60) return mins <= 1 ? "just now" : mins + "m ago";
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return hrs + "h ago";
+    const days = Math.floor(hrs / 24);
+    if (days < 30) return days + "d ago";
+    const mos = Math.floor(days / 30);
+    if (mos < 12) return mos + "mo ago";
+    return Math.floor(mos / 12) + "y ago";
+  } catch (e) { return ""; }
+}
+async function fetchSignedInYouTubeFeed(session, view) {
+  const hdrs = { "Authorization": "Bearer " + session.access_token };
+  const apiGet = async (ep) => {
+    const r = await fetch("https://www.googleapis.com/youtube/v3/" + ep, { headers: hdrs });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) {
+      const msg = (j && j.error && j.error.message) ? j.error.message : ("YouTube API error " + r.status);
+      return { ok: false, error: msg, data: null };
+    }
+    return { ok: true, error: "", data: j };
+  };
+  if (view === "playlists") {
+    const res = await apiGet("playlists?part=snippet,contentDetails&mine=true&maxResults=24");
+    if (!res.ok) return { items: [], error: res.error };
+    const items = (res.data.items || []).map((p) => {
+      const sn = p.snippet || {};
+      const cnt = p.contentDetails && typeof p.contentDetails.itemCount === "number" ? (p.contentDetails.itemCount + " videos") : "Playlist";
+      const thumb = (sn.thumbnails && ((sn.thumbnails.medium && sn.thumbnails.medium.url) || (sn.thumbnails.high && sn.thumbnails.high.url) || (sn.thumbnails.default && sn.thumbnails.default.url))) || "";
+      return {
+        url: "https://www.youtube.com/playlist?list=" + encodeURIComponent(p.id),
+        title: sn.title || "Playlist",
+        ch: sn.channelTitle || "Your playlist",
+        meta: cnt,
+        thumb,
+        badge: cnt,
+      };
+    });
+    return { items, error: "" };
+  }
+  if (view === "liked" || view === "you") {
+    const res = await apiGet("videos?part=snippet&myRating=like&maxResults=24");
+    if (!res.ok) return { items: [], error: res.error };
+    const items = (res.data.items || []).map((v) => {
+      const sn = v.snippet || {};
+      const thumb = (sn.thumbnails && ((sn.thumbnails.medium && sn.thumbnails.medium.url) || (sn.thumbnails.high && sn.thumbnails.high.url) || (sn.thumbnails.default && sn.thumbnails.default.url))) || ("https://i.ytimg.com/vi/" + v.id + "/mqdefault.jpg");
+      return {
+        url: "https://www.youtube.com/watch?v=" + encodeURIComponent(v.id),
+        title: sn.title || "Video",
+        ch: sn.channelTitle || "",
+        meta: formatRelDate(sn.publishedAt),
+        thumb,
+        badge: "",
+      };
+    });
+    return { items, error: "" };
+  }
+  // Home & Subscriptions: latest uploads from subscribed channels
+  const subsRes = await apiGet("subscriptions?part=snippet&mine=true&maxResults=12&order=relevance");
+  if (!subsRes.ok) return { items: [], error: subsRes.error };
+  const subs = (subsRes.data.items || []);
+  const chIds = [];
+  for (const s of subs) {
+    const cid = s && s.snippet && s.snippet.resourceId && s.snippet.resourceId.channelId;
+    if (cid && cid.startsWith("UC") && chIds.length < 8) chIds.push(cid);
+  }
+  const all = [];
+  const seen = new Set();
+  if (chIds.length) {
+    const plResults = await Promise.all(
+      chIds.map((cid) => apiGet("playlistItems?part=snippet&playlistId=" + encodeURIComponent("UU" + cid.slice(2)) + "&maxResults=3").catch(() => ({ ok: false })))
+    );
+    for (const pr of plResults) {
+      if (!pr || !pr.ok || !pr.data) continue;
+      for (const it of (pr.data.items || [])) {
+        const sn = it.snippet || {};
+        const vid = sn.resourceId && sn.resourceId.videoId;
+        if (!vid || seen.has(vid)) continue;
+        seen.add(vid);
+        const thumb = (sn.thumbnails && ((sn.thumbnails.medium && sn.thumbnails.medium.url) || (sn.thumbnails.high && sn.thumbnails.high.url) || (sn.thumbnails.default && sn.thumbnails.default.url))) || ("https://i.ytimg.com/vi/" + vid + "/mqdefault.jpg");
+        all.push({
+          url: "https://www.youtube.com/watch?v=" + encodeURIComponent(vid),
+          title: sn.title || "Video",
+          ch: sn.videoOwnerChannelTitle || sn.channelTitle || "",
+          meta: formatRelDate(sn.publishedAt),
+          ts: Date.parse(sn.publishedAt || "") || 0,
+          thumb,
+          badge: "",
+        });
+      }
+    }
+    all.sort((a, b) => b.ts - a.ts);
+  }
+  if (!all.length && view === "home") {
+    const liked = await fetchSignedInYouTubeFeed(session, "liked");
+    if (liked.items.length) return liked;
+  }
+  return { items: all.slice(0, 24), error: "" };
+}
+function ytAuthHeaderSlot(url, selfBase, authCtx) {
+  const prof = authCtx && authCtx.profile;
+  if (prof) {
+    const name = prof.title || prof.handle || "Signed in";
+    const av = prof.avatar
+      ? `<img class="uav" src="${escHtml(px(selfBase, prof.avatar))}" alt="" onerror="this.style.display='none'">`
+      : `<span class="uav0">${escHtml(name.charAt(0).toUpperCase())}</span>`;
+    return `<a class="userpill" href="${escHtml(px(selfBase, "https://www.youtube.com/feed/you"))}" title="${escHtml(name)}">${av}<span>${escHtml(name)}</span></a>`;
+  }
+  return `<a class="signin" href="${escHtml(url.origin + "/auth/google")}" onclick="try{parent.postMessage({prometheus:'signin'},'*')}catch(e){};return window.self===window.top;" title="Sign in"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg><span>Sign in</span></a>`;
+}
+function youTubeHomePage(url, authCtx, feedData, view) {
+  view = view || "home";
   const selfBase = url.origin + url.pathname;
   const ytHome = px(selfBase, "https://www.youtube.com/");
+  const ytSubs = px(selfBase, "https://www.youtube.com/feed/subscriptions");
+  const ytYou = px(selfBase, "https://www.youtube.com/feed/you");
+  const ytPlaylists = px(selfBase, "https://www.youtube.com/feed/playlists");
   const topic = (label) => px(selfBase, "https://www.youtube.com/results?search_query=" + encodeURIComponent(label));
+  const hasApi = !!(authCtx && authCtx.hasApi);
+  const prof = authCtx && authCtx.profile;
+  const items = (feedData && Array.isArray(feedData.items)) ? feedData.items : [];
+  const apiErr = (feedData && feedData.error) ? feedData.error : "";
+
+  let mainBody = "";
+  if (hasApi && items.length) {
+    const cards = items.map((it) =>
+      `<a class="card" href="${escHtml(px(selfBase, it.url))}">`
+      + `<span class="cth">${it.thumb ? `<img loading="lazy" src="${escHtml(px(selfBase, it.thumb))}" alt="">` : ""}`
+      + (it.badge ? `<span class="cdu">${escHtml(it.badge)}</span>` : "") + `</span>`
+      + `<span class="cti">${escHtml(it.title)}</span>`
+      + `<span class="cme">${escHtml([it.ch, it.meta].filter(Boolean).join(" \u2022 "))}</span></a>`
+    ).join("");
+    const heading = view === "subs" ? "Subscriptions" : (view === "playlists" ? "Your Playlists" : (view === "liked" || view === "you" ? "Liked Videos" : "Home"));
+    mainBody = `<div class="feedwrap"><div class="feedhdr"><h2>${escHtml(heading)}</h2><span class="feedsub">Loaded from your Google YouTube account</span></div><div class="ytgrid">${cards}</div></div>`;
+  } else if (hasApi) {
+    mainBody = `<div class="nudge">`
+      + `<h1>${apiErr ? "Couldn't load YouTube feed" : "No videos in this feed yet"}</h1>`
+      + `<p>${escHtml(apiErr || "Subscribe to channels or like videos on YouTube, or use the search bar above to explore.")}</p>`
+      + `</div>`;
+  } else if (prof) {
+    mainBody = `<div class="nudge">`
+      + `<h1>Signed in as ${escHtml(prof.title || prof.handle || "Google Account")}</h1>`
+      + `<p style="margin-bottom:18px">Connect YouTube Data access so Prometheus can load your subscriptions, liked videos, and playlists right here.</p>`
+      + `<a class="cta" href="${escHtml(url.origin + "/auth/google")}" onclick="try{parent.postMessage({prometheus:'signin'},'*')}catch(e){};return window.self===window.top;">Connect YouTube Feed</a>`
+      + `</div>`;
+  } else {
+    mainBody = `<div class="nudge">`
+      + `<svg width="140" height="140" viewBox="0 0 140 140" aria-hidden="true"><circle cx="70" cy="70" r="62" fill="#212121"/><rect x="42" y="52" width="44" height="32" rx="8" fill="#717171"/><polygon points="62,60 62,76 76,68" fill="#212121"/><circle cx="98" cy="92" r="10" fill="none" stroke="#717171" stroke-width="4"/><line x1="105" y1="99" x2="116" y2="110" stroke="#717171" stroke-width="4" stroke-linecap="round"/></svg>`
+      + `<h1>Try searching to get started</h1>`
+      + `<p>Start watching videos to help us build a feed of videos that you'll love.</p>`
+      + `</div>`;
+  }
+
+  const feedChips = hasApi
+    ? `<a class="chip${view === "home" ? " on" : ""}" href="${escHtml(ytHome)}">Home</a>`
+      + `<a class="chip${view === "subs" ? " on" : ""}" href="${escHtml(ytSubs)}">Subscriptions</a>`
+      + `<a class="chip${view === "liked" || view === "you" ? " on" : ""}" href="${escHtml(ytYou)}">Liked</a>`
+      + `<a class="chip${view === "playlists" ? " on" : ""}" href="${escHtml(ytPlaylists)}">Playlists</a>`
+    : `<span class="chip on">All</span>`;
+
   const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">`
     + `<meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>YouTube - Prometheus</title>`
@@ -1372,40 +1532,52 @@ function youTubeHomePage(url) {
     + `.mh button{background:#222;border:1px solid #303030;border-radius:0 20px 20px 0;color:#f1f1f1;font-size:16px;padding:0 22px;cursor:pointer}`
     + `.mh .ric{color:#f1f1f1;text-decoration:none;font-size:18px;padding:8px;flex:none}`
     + `.mh .signin{display:flex;align-items:center;gap:8px;color:#3ea6ff;border:1px solid #303030;background:transparent;border-radius:18px;font-size:14px;font-weight:500;padding:8px 14px;text-decoration:none;white-space:nowrap;flex:none}`
+    + `.mh .userpill{display:flex;align-items:center;gap:8px;color:#f1f1f1;border:1px solid #303030;background:#1a1a1a;border-radius:18px;font-size:13px;font-weight:500;padding:4px 12px 4px 5px;text-decoration:none;white-space:nowrap;flex:none;max-width:200px}`
+    + `.mh .userpill span{overflow:hidden;text-overflow:ellipsis}`
+    + `.mh .uav{width:26px;height:26px;border-radius:50%;object-fit:cover;flex:none}`
+    + `.mh .uav0{width:26px;height:26px;border-radius:50%;background:#16a34a;color:#fff;font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-size:12px;flex:none}`
     + `.chips{position:sticky;top:56px;z-index:19;background:#0f0f0f;display:flex;gap:10px;padding:10px 24px;overflow-x:auto}`
     + `.chip{background:#272727;color:#f1f1f1;text-decoration:none;font-size:13px;font-weight:500;padding:7px 12px;border-radius:8px;white-space:nowrap;flex:none}`
     + `.chip.on{background:#f1f1f1;color:#0f0f0f}`
-    + `.body{display:flex;max-width:1280px;margin:0 auto}`
+    + `.body{display:flex;max-width:1380px;margin:0 auto}`
     + `.rail{width:72px;flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0}`
     + `.rail a{display:flex;flex-direction:column;align-items:center;gap:5px;color:#f1f1f1;text-decoration:none;font-size:10px;padding:12px 0;width:64px;border-radius:10px}`
-    + `.rail a:hover{background:#272727}`
+    + `.rail a:hover,.rail a.on{background:#272727}`
     + `.rail .gi{font-size:19px;line-height:1}`
     + `.col{flex:1;min-width:0;padding:16px 24px 40px;display:flex;justify-content:center}`
+    + `.feedwrap{width:100%}.feedhdr{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 16px;flex-wrap:wrap}`
+    + `.feedhdr h2{margin:0;font-size:18px;font-weight:600;color:#f1f1f1}.feedsub{font-size:12px;color:#aaa}`
+    + `.ytgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:20px 16px}`
+    + `a.card{display:flex;flex-direction:column;text-decoration:none;color:#f1f1f1;min-width:0}`
+    + `.cth{position:relative;display:block;border-radius:12px;overflow:hidden;background:#181818;aspect-ratio:16/9;margin-bottom:10px}`
+    + `.cth img{width:100%;height:100%;object-fit:cover;display:block}`
+    + `.cdu{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.82);color:#fff;font-size:11px;padding:2px 6px;border-radius:4px;font-weight:500}`
+    + `.cti{font-size:14px;font-weight:500;line-height:1.4;color:#f1f1f1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:4px}`
+    + `.cme{font-size:12px;color:#aaa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`
     + `.nudge{max-width:420px;text-align:center;padding:64px 16px}`
     + `.nudge h1{color:#f1f1f1;font-size:20px;margin:22px 0 8px;font-weight:500}`
     + `.nudge p{color:#aaa;font-size:13px;line-height:1.6;margin:0}`
+    + `.cta{display:inline-block;padding:10px 18px;border-radius:20px;background:#3ea6ff;color:#0f0f0f;font-weight:600;font-size:14px;text-decoration:none}`
     + `@media(max-width:640px){.rail{display:none}.mh .word{display:none}}</style></head>`
     + `<body><header class="mh"><a class="burger" href="${escHtml(ytHome)}" title="Menu">&#9776;</a>`
     + `<a class="logo" href="${escHtml(ytHome)}" title="YouTube home"><span class="play"></span><span class="word">YouTube</span></a>`
     + `<form action="${escHtml(selfBase)}" method="get"><div class="sbox"><input name="ytq" value="" autocomplete="off" aria-label="Search"><button type="submit" title="Search">&#128269;</button></div></form>`
     + `<a class="ric" href="${escHtml(ytHome)}" title="More">&#8942;</a>`
-    + `<a class="signin" href="${escHtml(url.origin + "/")}" onclick="try{parent.postMessage({prometheus:'signin'},"*")}catch(e){};return window.self===window.top;" title="Sign in"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg><span>Sign in</span></a></header>`
-    + `<div class="chips"><span class="chip on">All</span>`
+    + ytAuthHeaderSlot(url, selfBase, authCtx) + `</header>`
+    + `<div class="chips">${feedChips}`
     + ["Music","Gaming","News","Podcasts","Live","Movies"].map((t) => `<a class="chip" href="${escHtml(topic(t))}">${t}</a>`).join("") + `</div>`
     + `<div class="body"><nav class="rail">`
-    + `<a href="${escHtml(ytHome)}"><span class="gi">&#8962;</span><span>Home</span></a>`
+    + `<a class="${view === "home" ? "on" : ""}" href="${escHtml(ytHome)}"><span class="gi">&#8962;</span><span>Home</span></a>`
     + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/shorts/"))}"><span class="gi">&#9889;</span><span>Shorts</span></a>`
-    + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/feed/subscriptions"))}"><span class="gi">&#9783;</span><span>Subs</span></a>`
-    + `<a href="${escHtml(url.origin + "/")}"><span class="gi">P</span><span>You</span></a></nav>`
-    + `<main class="col"><div class="nudge">`
-    + `<svg width="140" height="140" viewBox="0 0 140 140" aria-hidden="true"><circle cx="70" cy="70" r="62" fill="#212121"/><rect x="42" y="52" width="44" height="32" rx="8" fill="#717171"/><polygon points="62,60 62,76 76,68" fill="#212121"/><circle cx="98" cy="92" r="10" fill="none" stroke="#717171" stroke-width="4"/><line x1="105" y1="99" x2="116" y2="110" stroke="#717171" stroke-width="4" stroke-linecap="round"/></svg>`
-    + `<h1>Try searching to get started</h1>`
-    + `<p>Start watching videos to help us build a feed of videos that you'll love.</p>`
-    + `</div></main></div>`
+    + `<a class="${view === "subs" ? "on" : ""}" href="${escHtml(ytSubs)}"><span class="gi">&#9783;</span><span>Subs</span></a>`
+    + `<a class="${view === "you" || view === "liked" || view === "playlists" ? "on" : ""}" href="${escHtml(ytYou)}"><span class="gi">&#9733;</span><span>You</span></a></nav>`
+    + `<main class="col">${mainBody}</main></div>`
     + `<script>try{parent.postMessage({prometheus:"nav",home:false,title:"YouTube",url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
-  return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
+  const headers = new Headers({ "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" });
+  if (authCtx && authCtx.refreshedCookie) headers.append("Set-Cookie", authCtx.refreshedCookie);
+  return new Response(page, { status: 200, headers });
 }
-function youTubeGridPage(items, qq, url, estTotal, sourceLabel) {
+function youTubeGridPage(items, qq, url, estTotal, sourceLabel, authCtx) {
   const selfBase = url.origin + url.pathname;
   const ytHome = px(selfBase, "https://www.youtube.com/");
   const sp = url.searchParams.get("sp") || "";
@@ -1439,6 +1611,11 @@ function youTubeGridPage(items, qq, url, estTotal, sourceLabel) {
     + `.mh input:focus{border-color:#1c62b9}`
     + `.mh button{background:#222;border:1px solid #303030;border-radius:0 20px 20px 0;color:#f1f1f1;font-size:16px;padding:0 22px;cursor:pointer}`
     + `.mh .ric{color:#f1f1f1;text-decoration:none;font-size:18px;padding:8px;flex:none}`
+    + `.mh .signin{display:flex;align-items:center;gap:8px;color:#3ea6ff;border:1px solid #303030;background:transparent;border-radius:18px;font-size:14px;font-weight:500;padding:8px 14px;text-decoration:none;white-space:nowrap;flex:none}`
+    + `.mh .userpill{display:flex;align-items:center;gap:8px;color:#f1f1f1;border:1px solid #303030;background:#1a1a1a;border-radius:18px;font-size:13px;font-weight:500;padding:4px 12px 4px 5px;text-decoration:none;white-space:nowrap;flex:none;max-width:200px}`
+    + `.mh .userpill span{overflow:hidden;text-overflow:ellipsis}`
+    + `.mh .uav{width:26px;height:26px;border-radius:50%;object-fit:cover;flex:none}`
+    + `.mh .uav0{width:26px;height:26px;border-radius:50%;background:#16a34a;color:#fff;font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-size:12px;flex:none}`
     + `.mh .avp{width:30px;height:30px;border-radius:50%;background:#4ade80;color:#062b15;font-weight:800;display:flex;align-items:center;justify-content:center;text-decoration:none;flex:none;font-size:15px}`
     + `.chips{position:sticky;top:56px;z-index:19;background:#0f0f0f;display:flex;gap:10px;padding:10px 24px;border-bottom:1px solid #272727;overflow-x:auto}`
     + `.chip{background:#272727;color:#f1f1f1;text-decoration:none;font-size:13px;font-weight:500;padding:7px 12px;border-radius:8px;white-space:nowrap;flex:none}`
@@ -1466,13 +1643,13 @@ function youTubeGridPage(items, qq, url, estTotal, sourceLabel) {
     + `<a class="logo" href="${escHtml(ytHome)}" title="YouTube home"><span class="play"></span><span class="word">YouTube</span></a>`
     + `<form action="${escHtml(selfBase)}" method="get"><div class="sbox"><input name="ytq" value="${escHtml(qq)}" autocomplete="off" aria-label="Search"><button type="submit" title="Search">&#128269;</button></div></form>`
     + `<a class="ric" href="${escHtml(ytHome)}" title="Upload">&#8593;</a><a class="ric" href="${escHtml(ytHome)}" title="Notifications">&#128276;</a>`
-    + `<a class="avp" href="${escHtml(url.origin + "/")}" title="Prometheus home">P</a></header>`
+    + ytAuthHeaderSlot(url, selfBase, authCtx) + `</header>`
     + `<div class="chips">${chip("All", "")}${chip("Videos", "sp=EgIQAQ%3D%3D")}${chip("Channels", "sp=EgIQAg%3D%3D")}${chip("Playlists", "sp=EgIQAw%3D%3D")}</div>`
     + `<div class="body"><nav class="rail">`
     + `<a href="${escHtml(ytHome)}"><span class="gi">&#8962;</span><span>Home</span></a>`
     + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/feed/trending"))}"><span class="gi">&#9889;</span><span>Trending</span></a>`
     + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/feed/subscriptions"))}"><span class="gi">&#9783;</span><span>Subs</span></a>`
-    + `<a href="${escHtml(url.origin + "/")}"><span class="gi">P</span><span>You</span></a></nav>`
+    + `<a href="${escHtml(px(selfBase, "https://www.youtube.com/feed/you"))}"><span class="gi">&#9733;</span><span>You</span></a></nav>`
     + `<main class="col">${range}<div class="list">${rows || "<p>No video results found.</p>"}</div></main></div>`
     + `<script>try{parent.postMessage({prometheus:"nav",home:false,title:${safeJsonForScript(qq + " - YouTube")},url:${safeJsonForScript(url.href)}},"*")}catch(e){}</script></body></html>`;
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" } });
@@ -1823,6 +2000,35 @@ export default {
       return new Response("Only http(s) targets allowed.", { status: 400 });
     }
 
+    // Resolve signed-in Prometheus Google OAuth / identity context for YouTube pages.
+    let ytAuthCtx = null;
+    if (isYouTubeHost(target.hostname) && request.method === "GET") {
+      const { session, refreshedCookie } = await getActiveOAuthSession(request, env);
+      const identitySess = session ? null : await getIdentitySession(request, env);
+      ytAuthCtx = {
+        hasApi: !!session,
+        session,
+        refreshedCookie,
+        profile: (session && session.profile) || (identitySess && identitySess.profile) || null,
+      };
+      const yh0 = target.hostname.toLowerCase();
+      const yp0 = target.pathname;
+      const isMainYt = yh0 === "youtube.com" || yh0 === "www.youtube.com" || yh0 === "m.youtube.com";
+      if (isMainYt) {
+        const feedView = (yp0 === "/" || yp0 === "") ? "home"
+          : (yp0 === "/feed/subscriptions" ? "subs"
+          : (yp0 === "/feed/you" || yp0 === "/feed/library" ? "you"
+          : (yp0 === "/feed/playlists" ? "playlists" : "")));
+        if (feedView && ytAuthCtx.hasApi) {
+          const feedData = await fetchSignedInYouTubeFeed(ytAuthCtx.session, feedView);
+          return youTubeHomePage(url, ytAuthCtx, feedData, feedView);
+        }
+        if ((feedView === "subs" || feedView === "you" || feedView === "playlists") && ytAuthCtx.profile) {
+          return youTubeHomePage(url, ytAuthCtx, null, feedView);
+        }
+      }
+    }
+
     const headers = new Headers();
     for (const [k, v] of request.headers) {
       const lk = k.toLowerCase();
@@ -1897,7 +2103,7 @@ export default {
         const isYtHome = (yh === "youtube.com" || yh === "www.youtube.com" || yh === "m.youtube.com") && (yp === "/" || yp === "");
         const yq = (yh === "youtube.com" || yh === "www.youtube.com" || yh === "m.youtube.com") && yp === "/results" ? (target.searchParams.get("search_query") || "") : "";
         if (isYtHome && !hasYtVideos(bodyText)) {
-          return youTubeHomePage(url);
+          return youTubeHomePage(url, ytAuthCtx, null, "home");
         }
         if (yq) {
           const sp = target.searchParams.get("sp") || "";
@@ -1906,11 +2112,11 @@ export default {
           const est = em ? em[1] : "";
           if (videoOnly) {
             const uitems = extractYtSearchItems(bodyText);
-            if (uitems.length) return youTubeGridPage(uitems, yq, url, est, "YouTube");
+            if (uitems.length) return youTubeGridPage(uitems, yq, url, est, "YouTube", ytAuthCtx);
           }
           if (env && env.BRAVE_KEY) {
             const vitems = await braveVideos(yq, env, 20);
-            if (vitems.length) return youTubeGridPage(vitems.slice(0, 20).map((v) => Object.assign({ avatar: "", published: "", verified: false, live: false }, v)), yq, url, "", "Brave");
+            if (vitems.length) return youTubeGridPage(vitems.slice(0, 20).map((v) => Object.assign({ avatar: "", published: "", verified: false, live: false }, v)), yq, url, "", "Brave", ytAuthCtx);
           }
         }
       }

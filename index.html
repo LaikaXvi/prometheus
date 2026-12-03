@@ -1497,6 +1497,10 @@
       if (ev.data.ok) {
         setOAuthStatus('');
         checkWorkerOAuthSession();
+        var active = getActiveTab();
+        if (active && !active.isHome && active.url && /youtube\.com|youtu\.be/i.test(active.url)) {
+          reloadFrame();
+        }
       } else {
         setOAuthStatus(ev.data.message || 'Google sign-in failed.', true);
       }
